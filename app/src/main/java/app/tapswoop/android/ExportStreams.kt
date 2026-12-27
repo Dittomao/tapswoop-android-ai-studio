@@ -92,8 +92,12 @@ object ExportStreams {
         plan: SurfacePlan,
         cancelled: () -> Boolean,
         preparedAudio: File? = null,
+        webcamFile: File? = null,
         progress: (Int) -> Unit,
     ): JSONObject {
+        // Defence in depth: the caller (NativeBridge) resolves the webcam
+        // path through the media registry; never accept a non-file here.
+        require(webcamFile == null || webcamFile.isFile) { "Invalid webcam file" }
         val output = open("mp4", plan.bitrate.toLong() * plan.frameCount / (8L * plan.fps))
         check(output.optBoolean("success")) { output.optString("error") }
         val id = output.getString("streamId")
@@ -101,7 +105,10 @@ object ExportStreams {
             val session = checkNotNull(sessions[id])
             session.handle?.close()
             session.handle = null
-            val encoder = SurfaceTranscoder.run(source, session.file, plan, cancelled, preparedAudio) {
+            val encoder = SurfaceTranscoder.run(
+                source, session.file, plan, cancelled, preparedAudio,
+                webcamFile = webcamFile,
+            ) {
                 refreshExportProtectionThrottled()
                 progress(it)
             }

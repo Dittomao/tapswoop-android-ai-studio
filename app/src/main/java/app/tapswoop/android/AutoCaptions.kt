@@ -79,6 +79,30 @@ class AutoCaptions(
         sweepStaleFiles()
     }
 
+    /**
+     * Whether the Whisper native binding can be loaded on this device/ABI.
+     * Probed once (lazily): initializing the Whisper class loads its native
+     * library, so a build without `libwhisper.so` for the running ABI (e.g.
+     * an ABI-neutral x86_64 emulator debug APK) surfaces here as a
+     * [LinkageError] instead of crashing transcription later. Only linkage
+     * failures are treated as "unavailable"; anything else propagates.
+     */
+    private val nativeEngineAvailableCached: Boolean by lazy { probeNativeEngineAvailable() }
+
+    fun isNativeEngineAvailable(): Boolean = nativeEngineAvailableCached
+
+    private fun probeNativeEngineAvailable(): Boolean = try {
+        // Whisper.<clinit> only instantiates a Kotlin object; WhisperJNI.<clinit>
+        // actually calls System.loadLibrary("whisper"), so probe WhisperJNI to
+        // fail fast on ABIs without libwhisper.so (e.g. x86_64 emulator debug APKs).
+        Class.forName("dev.ffmpegkit.whisper.WhisperJNI")
+        true
+    } catch (_: LinkageError) {
+        false
+    } catch (_: ClassNotFoundException) {
+        false
+    }
+
     private fun sweepStaleFiles() {
         val now = System.currentTimeMillis()
         scratchDir.listFiles()?.forEach { file ->
@@ -104,6 +128,10 @@ class AutoCaptions(
             put("path", if (valid) file.absolutePath else JSONObject.NULL)
             put("status", if (valid) "downloaded" else "idle")
             put("sizeBytes", if (valid) file.length() else 0L)
+            // Additive only: the renderer may ignore this field, but on
+            // devices without the native Whisper library it explains a
+            // captions failure that the download state alone cannot.
+            put("nativeAvailable", isNativeEngineAvailable())
         }
     }
 
@@ -256,6 +284,14 @@ class AutoCaptions(
         }
 
         val spec = modelSpecFor(modelId)
+        // Fail fast before decoding any audio: on an ABI without the Whisper
+        // native library (x86_64 emulator debug builds) there is nothing to
+        // transcribe with, however valid the model file is.
+        if (!isNativeEngineAvailable()) {
+            Log.w(TAG, "whisper native library unavailable on this ABI")
+            AppAnalytics.recordCaptionsFailed(appContext, spec.id, "native_unavailable")
+            return failure(NATIVE_ENGINE_UNAVAILABLE_MESSAGE)
+        }
         val modelFile = resolveValidModelFile(spec, requestedModelPath)
             ?: return failure("Caption model is not downloaded yet.")
         AppAnalytics.recordCaptionsStarted(appContext, spec.id, language ?: "", webcamFile != null)
@@ -374,10 +410,15 @@ class AutoCaptions(
                 put("processingTimeMs", result.processingTimeMs)
                 put("audioSource", resolvedAudioSource)
             }
-        } catch (error: UnsatisfiedLinkError) {
+        } catch (error: LinkageError) {
+            // UnsatisfiedLinkError (library missing for this ABI),
+            // NoClassDefFoundError / ExceptionInInitializerError (the Whisper
+            // classes failed to load their library) — all mean the native
+            // engine is unavailable here, never a data failure. Unrelated
+            // exception types still fall through to the generic catch below.
             Log.w(TAG, "whisper native library unavailable on this ABI")
-            AppAnalytics.recordCaptionsFailed(appContext, spec.id, "arm64_required", error)
-            failure("On-device captions require an ARM64 Android device.")
+            AppAnalytics.recordCaptionsFailed(appContext, spec.id, "native_unavailable", error)
+            failure(NATIVE_ENGINE_UNAVAILABLE_MESSAGE)
         } catch (error: OutOfMemoryError) {
             synchronized(modelLock) { releaseLocked() }
             AppAnalytics.recordCaptionsFailed(appContext, spec.id, "out_of_memory", error)
@@ -550,6 +591,11 @@ class AutoCaptions(
 
     companion object {
         private const val TAG = "AutoCaptions"
+
+        /** User-facing reason captions cannot run (no native Whisper library for this ABI). */
+        internal const val NATIVE_ENGINE_UNAVAILABLE_MESSAGE =
+            "On-device captions require an ARM64 Android device."
+
         private const val MAX_REDIRECTS = 6
         private const val MODEL_DOWNLOAD_HEADROOM_BYTES = 32L * 1024L * 1024L
         private const val STALE_PART_MS = 60L * 60L * 1000L

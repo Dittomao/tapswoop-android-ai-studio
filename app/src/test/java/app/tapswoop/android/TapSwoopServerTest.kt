@@ -1,6 +1,7 @@
 package app.tapswoop.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -15,7 +16,11 @@ class TapSwoopServerTest {
     @get:Rule
     val tempDir = TemporaryFolder()
 
-    private fun withServer(token: String = "secret-token", block: (baseUrl: String) -> Unit) {
+    private fun withServer(
+        token: String = "secret-token",
+        enforceCsp: Boolean = true,
+        block: (baseUrl: String) -> Unit,
+    ) {
         val webRoot = tempDir.newFolder("web")
         val mediaRoot = tempDir.newFolder("media")
         webRoot.resolve("index.html").writeText("<html><head></head><body>ok</body></html>")
@@ -25,6 +30,7 @@ class TapSwoopServerTest {
             webRoot = webRoot,
             mediaResolver = { rel -> MediaRegistry.resolveUnder(mediaRoot, rel) },
             token = token,
+            enforceCsp = enforceCsp,
         )
         server.start()
         try {
@@ -243,6 +249,35 @@ class TapSwoopServerTest {
                 method = "POST", body = "x",
             ).first.startsWith("HTTP/1.1 403 Forbidden"),
         )
+    }
+
+    @Test
+    fun responsesCarryEnforcedCspByDefault() = withServer { baseUrl ->
+        val (head, _) = sendRaw(baseUrl, "/")
+        assertTrue(head.startsWith("HTTP/1.1 200 OK"))
+        assertTrue(head.contains("Content-Security-Policy: default-src 'none'"))
+        assertTrue(head.contains("script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:"))
+        assertTrue(head.contains("worker-src 'self' blob:"))
+        assertTrue(head.contains("media-src 'self' blob: data:"))
+        assertTrue(head.contains("img-src 'self' data: blob: https://*.googleusercontent.com"))
+        assertTrue(head.contains("object-src 'none'"))
+        assertFalse(head.contains("Content-Security-Policy-Report-Only"))
+
+        // Sent centrally from writeHeaders, so media and error responses
+        // carry it too.
+        val (mediaHead, _) = sendRaw(baseUrl, "/media/clip.mp4?token=secret-token")
+        assertTrue(mediaHead.contains("Content-Security-Policy: default-src 'none'"))
+        val (missingHead, _) = sendRaw(baseUrl, "/assets/missing.js")
+        assertTrue(missingHead.startsWith("HTTP/1.1 404 Not Found"))
+        assertTrue(missingHead.contains("Content-Security-Policy: default-src 'none'"))
+    }
+
+    @Test
+    fun cspIsReportOnlyWhenEnforcementDisabled() = withServer(enforceCsp = false) { baseUrl ->
+        val (head, _) = sendRaw(baseUrl, "/")
+        assertTrue(head.startsWith("HTTP/1.1 200 OK"))
+        assertTrue(head.contains("Content-Security-Policy-Report-Only: default-src 'none'"))
+        assertFalse(head.contains("Content-Security-Policy: default-src 'none'"))
     }
 
     @Test

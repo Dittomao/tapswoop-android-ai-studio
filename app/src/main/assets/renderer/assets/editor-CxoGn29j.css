@@ -2638,3 +2638,6 @@ body:has(.cut-export-page) .cut-room.cut-editor:not(.cut-export-page){
 .toast-region .toast__close-button [data-slot="close-button-icon"]{width:16px;height:16px}
 @media (hover:none){.toast-region .toast[data-frontmost="true"]:not([data-exiting="true"]) .toast__close-button,.toast-region .toast[data-expanded="true"]:not([data-exiting="true"]) .toast__close-button{opacity:1;pointer-events:auto}}
 [data-home-open] .skeleton,[data-home-open] .skeleton::before,[data-home-open] .skeleton::after,body:has([data-tapswoop-onboarding]) .cut-editor .skeleton,body:has([data-tapswoop-onboarding]) .cut-editor .skeleton::before,body:has([data-tapswoop-onboarding]) .cut-editor .skeleton::after{animation:none !important}
+
+/* ts-export-polish-v3 */
+.cut-project-row{content-visibility:auto;contain-intrinsic-size:auto 74px}

@@ -5,14 +5,12 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
-import android.media.MediaMuxer
 import android.os.Build
+import android.os.StatFs
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
-import java.io.EOFException
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -24,15 +22,14 @@ import java.util.concurrent.atomic.AtomicInteger
 
 private const val TAG = "SurfaceExport"
 private const val VIDEO_MIME = MediaFormat.MIMETYPE_VIDEO_AVC
-private const val AUDIO_MIME = MediaFormat.MIMETYPE_AUDIO_AAC
-private const val MAX_AUDIO_SAMPLE_BYTES = 16L * 1024 * 1024
-private const val MAX_VIDEO_SAMPLE_BYTES = 32 * 1024 * 1024
 private const val POLL_TIMEOUT_US = 10_000L
 private const val STALL_TIMEOUT_MS = 30_000L
-private const val SPOOL_HEADER_BYTES = 16
-private const val SPOOL_INITIAL_BODY_BYTES = 512 * 1024
 private const val LEGACY_OUTPUT_BUFFERS_CHANGED = -3 // Deprecated MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED
 private const val KEY_ALLOW_FRAME_DROP = "allow-frame-drop" // API 29; constant added in API 31
+private const val KEY_CROP_LEFT = "crop-left"
+private const val KEY_CROP_TOP = "crop-top"
+private const val KEY_CROP_RIGHT = "crop-right"
+private const val KEY_CROP_BOTTOM = "crop-bottom"
 private const val KEY_HDR_STATIC_INFO = "hdr-static-info"
 private const val KEY_HDR10_PLUS_INFO = "hdr10-plus-info"
 private const val KEY_SAR_WIDTH = "sar-width"
@@ -58,6 +55,7 @@ internal object SurfaceTranscoder {
         plan: SurfacePlan,
         cancelled: () -> Boolean,
         preparedAudio: File? = null,
+        webcamFile: File? = null,
         chunk0Share: Double = SurfaceTranscoderPolicy.DEFAULT_CHUNK0_SHARE,
         progress: (Int) -> Unit,
     ): String {
@@ -65,18 +63,34 @@ internal object SurfaceTranscoder {
         require(!plan.hasSourceMap || !plan.audio || preparedAudio != null) {
             "Trimmed surface export with audio requires a prepared audio file"
         }
+        // A webcam plan without its file would silently export without the
+        // overlay; fail so the caller falls back to WebCodecs instead. The
+        // file itself is resolved/validated by NativeBridge (media registry)
+        // before reaching here.
+        require(plan.webcam == null || webcamFile != null) {
+            "Surface plan has a webcam overlay but no webcam file was supplied"
+        }
+        if (webcamFile != null) {
+            require(webcamFile.canonicalFile != source.canonicalFile) {
+                "Webcam file must differ from the source video"
+            }
+        }
         ensureNotCancelled(cancelled)
 
         val encoderSpec = selectEncoderSpec(plan)
         val estimatedBytes = plan.bitrate.toLong() * plan.frameCount / (8L * plan.fps)
-        val usableSpace = destination.parentFile?.usableSpace ?: 0L
+        val usableSpace = availableBytes(destination.parentFile ?: destination)
         val canParallel = encoderSpec.maxConcurrentInstances >= 2 &&
+            usableSpace != null &&
             usableSpace >= estimatedBytes * 2L + MIN_PARALLEL_FREE_HEADROOM_BYTES
+        // A webcam overlay needs a second hardware decoder instance, which
+        // can exceed device decoder caps alongside two parallel chunks:
+        // force the single-chunk path whenever the plan carries a webcam.
         val chunks = SurfaceTranscoderPolicy.computeChunkRanges(
             frameCount = plan.frameCount,
             fps = plan.fps,
             keyIntervalFrames = plan.keyInterval,
-            maxChunks = if (canParallel) 2 else 1,
+            maxChunks = if (canParallel && plan.webcam == null) 2 else 1,
             chunk0Share = chunk0Share,
         )
         if (chunks.size == 2) {
@@ -98,15 +112,63 @@ internal object SurfaceTranscoder {
                 progress(0)
             }
         }
-        return runSingleChunk(source, destination, plan, encoderSpec, preparedAudio, cancelled, progress)
+        return runSingleChunk(source, destination, plan, encoderSpec, preparedAudio, webcamFile, cancelled, progress)
     }
 
-    private fun openAudio(source: File, plan: SurfacePlan, preparedAudio: File?): EncodedAudioSource? =
-        when {
-            !plan.audio -> null
-            preparedAudio != null -> AudioPassthrough.open(preparedAudio, 0L)
-            else -> AudioPassthrough.open(source, plan.audioDelayUs)
+    /**
+     * Free bytes on the volume holding [path], or null when it cannot be
+     * stat'ed; null fails open to a single chunk (matching
+     * `ExportStreams.availableBytes`).
+     */
+    private fun availableBytes(path: File): Long? {
+        // `path` may not exist yet; stat its nearest existing ancestor, which
+        // is on the same volume.
+        var candidate: File? = path
+        while (candidate != null && !candidate.exists()) candidate = candidate.parentFile
+        val target = candidate ?: return null
+        return runCatching { StatFs(target.absolutePath).availableBytes }
+            .getOrNull()
+            ?.takeIf { it >= 0L }
+    }
+
+    /**
+     * Builds the audio opener handed to [MuxerWriter], which invokes it on the
+     * writer thread. A prepared file always wins when present -- even for a
+     * passthrough-shaped plan with no source map (Wave B audio regions) -- with
+     * origin 0; source passthrough anchors on the probed video origin. The
+     * duration cap is the output CFR duration, extended by the plan tail.
+     */
+    private fun audioOpener(
+        source: File,
+        plan: SurfacePlan,
+        preparedAudio: File?,
+        originPtsUs: Long,
+    ): () -> AudioPassthrough? {
+        val videoDurationUs = SurfaceTranscoderPolicy.framePtsUs(plan.frameCount, plan.fps)
+        return {
+            when {
+                !plan.audio -> null
+                preparedAudio != null -> AudioPassthrough.open(
+                    file = preparedAudio,
+                    originPtsUs = 0L,
+                    audioDelayUs = 0L,
+                    videoDurationUs = videoDurationUs,
+                    allowAudioTailUs = plan.allowAudioTailUs,
+                    explicitDropPackets = plan.audioPrimingPackets,
+                    sampleRateHint = plan.audioSampleRate,
+                )
+                else -> AudioPassthrough.open(
+                    file = source,
+                    originPtsUs = originPtsUs,
+                    audioDelayUs = plan.audioDelayUs,
+                    videoDurationUs = videoDurationUs,
+                    allowAudioTailUs = plan.allowAudioTailUs,
+                    explicitDropPackets = plan.audioPrimingPackets,
+                    sampleRateHint = plan.audioSampleRate,
+                )
+            }
         }
+    }
 
     private fun runSingleChunk(
         source: File,
@@ -114,17 +176,18 @@ internal object SurfaceTranscoder {
         plan: SurfacePlan,
         encoderSpec: EncoderSpec,
         preparedAudio: File?,
+        webcamFile: File?,
         cancelled: () -> Boolean,
         progress: (Int) -> Unit,
     ): String {
         val startedMs = SystemClock.elapsedRealtime()
         val originPtsUs = probeOriginPtsUs(source, plan)
         var videoExtractor: MediaExtractor? = null
-        var audio: EncodedAudioSource? = null
         var encoder: HardwareEncoder? = null
         var compositor: SurfaceCompositor? = null
         var decoder: MediaCodec? = null
-        var muxer: MediaMuxer? = null
+        var webcamSource: WebcamFrameSource? = null
+        var writer: MuxerWriter? = null
         try {
             val extractor = MediaExtractor()
             videoExtractor = extractor
@@ -132,23 +195,41 @@ internal object SurfaceTranscoder {
             val videoTrack = findVideoTrack(extractor, plan)
             extractor.selectTrack(videoTrack)
             val inputFormat = extractor.getTrackFormat(videoTrack)
-            audio = openAudio(source, plan, preparedAudio)
             ensureNotCancelled(cancelled)
 
             val createdEncoder = createEncoder(encoderSpec, plan)
             encoder = createdEncoder
-            val createdCompositor = SurfaceCompositor(createdEncoder.surface, plan)
+            val webcamEnabled = webcamFile != null && plan.webcam != null
+            val createdCompositor = SurfaceCompositor(
+                createdEncoder.surface,
+                plan,
+                enableWebcam = webcamEnabled,
+            )
             compositor = createdCompositor
-            val createdDecoder = createDecoder(inputFormat, createdCompositor.decoderSurface)
+            val createdDecoder = createDecoder(inputFormat, createdCompositor.decoderSurface, plan.sourceMime)
             decoder = createdDecoder
-
-            val createdMuxer = MediaMuxer(destination.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            muxer = createdMuxer
-            createdMuxer.setOrientationHint(0)
-            val audioTrack = audio?.let { createdMuxer.addTrack(it.format) } ?: -1
+            if (webcamEnabled) {
+                val createdWebcamSource = WebcamFrameSource(
+                    file = checkNotNull(webcamFile),
+                    surface = checkNotNull(createdCompositor.webcamSurface) {
+                        "Webcam surface unavailable"
+                    },
+                    header = checkNotNull(plan.webcam),
+                    latchFrame = { createdCompositor.latchWebcamFrame(cancelled) },
+                )
+                webcamSource = createdWebcamSource
+                createdCompositor.setWebcamRotationDeg(createdWebcamSource.rotationDeg)
+            }
 
             ensureNotCancelled(cancelled)
-            val sink = MuxerSink(createdMuxer, audio, audioTrack, plan.fps)
+            // MediaMuxer + AudioPassthrough live on the writer thread from here.
+            val createdWriter = MuxerWriter(
+                destination = destination,
+                fps = plan.fps,
+                cancelled = cancelled,
+                openAudio = audioOpener(source, plan, preparedAudio, originPtsUs),
+            )
+            writer = createdWriter
             val stats = ChunkPipeline(
                 label = "single",
                 plan = plan,
@@ -158,12 +239,12 @@ internal object SurfaceTranscoder {
                 encoder = createdEncoder.codec,
                 decoder = createdDecoder,
                 compositor = createdCompositor,
-                sink = sink,
+                sink = createdWriter.sink,
                 cancelled = cancelled,
+                webcamSource = webcamSource,
                 onFrame = { done -> progress(minOf(plan.frameCount - 1, done)) },
             ).execute()
-            sink.finish { ensureNotCancelled(cancelled) }
-            createdMuxer.stop()
+            createdWriter.finishAndJoin()
             if (destination.length() <= 0L) {
                 throw IOException("Surface export produced an empty file")
             }
@@ -176,19 +257,23 @@ internal object SurfaceTranscoder {
                     "ll=${createdEncoder.lowLatency} opRate=${createdEncoder.operatingRate} " +
                     "prio=${createdEncoder.priority} ipf=${createdEncoder.iFrameIntervalSec}s " +
                     "seek=${stats.seekWarmupMs}ms decodeWait=${stats.decodeWaitMs}ms draw=${stats.drawMs}ms " +
-                    "drain=${stats.drainMs}ms sink=${stats.sinkMs}ms",
+                    "drain=${stats.drainMs}ms c0 sink=${stats.sinkMs}ms " +
+                    "maxQ=${createdWriter.maxQueueDepth} writerBusy=${createdWriter.writerBusyMs}ms " +
+                    "merge=${createdWriter.mergeMs}ms aacDrop=${createdWriter.audioDropPackets}",
             )
             return createdEncoder.name
         } finally {
+            runCatching { writer?.abort() }
             runCatching { decoder?.stop() }
             runCatching { decoder?.release() }
+            // The webcam codec feeds the compositor's webcam surface, so it
+            // must stop before the compositor tears down its EGL context.
+            runCatching { webcamSource?.close() }
             runCatching { compositor?.close() }
             runCatching { encoder?.codec?.stop() }
             runCatching { encoder?.codec?.release() }
             runCatching { encoder?.surface?.release() }
             runCatching { videoExtractor?.release() }
-            runCatching { audio?.close() }
-            runCatching { muxer?.release() }
         }
     }
 
@@ -239,7 +324,7 @@ internal object SurfaceTranscoder {
                 val createdCompositor = SurfaceCompositor(createdEncoder.surface, plan)
                 compositor = createdCompositor
                 compositor.seekToFrame(chunk1.startFrame)
-                val createdDecoder = createDecoder(inputFormat, createdCompositor.decoderSurface)
+                val createdDecoder = createDecoder(inputFormat, createdCompositor.decoderSurface, plan.sourceMime)
                 decoder = createdDecoder
                 val createdSpool = SpoolSink(spoolFile, chunk1.startFrame, plan.fps)
                 spool = createdSpool
@@ -280,11 +365,10 @@ internal object SurfaceTranscoder {
         }, "tapswoop-export-chunk1")
 
         var videoExtractor: MediaExtractor? = null
-        var audio: EncodedAudioSource? = null
         var encoder: HardwareEncoder? = null
         var compositor: SurfaceCompositor? = null
         var decoder: MediaCodec? = null
-        var muxer: MediaMuxer? = null
+        var writer: MuxerWriter? = null
         var joinStarted = false
         try {
             val extractor = MediaExtractor()
@@ -293,25 +377,26 @@ internal object SurfaceTranscoder {
             val videoTrack = findVideoTrack(extractor, plan)
             extractor.selectTrack(videoTrack)
             val inputFormat = extractor.getTrackFormat(videoTrack)
-            audio = openAudio(source, plan, preparedAudio)
             ensureNotCancelled(cancelled)
 
             val createdEncoder = createEncoder(encoderSpec, plan)
             encoder = createdEncoder
             val createdCompositor = SurfaceCompositor(createdEncoder.surface, plan)
             compositor = createdCompositor
-            val createdDecoder = createDecoder(inputFormat, createdCompositor.decoderSurface)
+            val createdDecoder = createDecoder(inputFormat, createdCompositor.decoderSurface, plan.sourceMime)
             decoder = createdDecoder
-
-            val createdMuxer = MediaMuxer(destination.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            muxer = createdMuxer
-            createdMuxer.setOrientationHint(0)
-            val audioTrack = audio?.let { createdMuxer.addTrack(it.format) } ?: -1
 
             chunk1Thread.start()
             joinStarted = true
 
-            val sink = MuxerSink(createdMuxer, audio, audioTrack, plan.fps)
+            val createdWriter = MuxerWriter(
+                destination = destination,
+                fps = plan.fps,
+                cancelled = combinedCancelled,
+                openAudio = audioOpener(source, plan, preparedAudio, originPtsUs),
+            )
+            writer = createdWriter
+            val sink = createdWriter.sink
             val chunk0Stats = ChunkPipeline(
                 label = "chunk0",
                 plan = plan,
@@ -344,16 +429,13 @@ internal object SurfaceTranscoder {
             val otherFormat = chunk1Format ?: throw IllegalStateException("Chunk 1 produced no format")
             verifyCompatibleFormats(chunk0Format, otherFormat, plan)
 
-            val mergeStartMs = SystemClock.elapsedRealtime()
-            val appended = appendSpool(spoolFile, chunk1, plan.fps, sink) {
-                ensureNotCancelled(cancelled)
+            createdWriter.beginSpoolMerge(spoolFile, chunk1)
+            createdWriter.finishAndJoin()
+            if (createdWriter.spoolWrittenCount != chunk1.endFrame - chunk1.startFrame) {
+                throw IllegalStateException(
+                    "Appended ${createdWriter.spoolWrittenCount} of ${chunk1.endFrame - chunk1.startFrame} chunk 1 frames",
+                )
             }
-            if (appended != chunk1.endFrame - chunk1.startFrame) {
-                throw IllegalStateException("Appended $appended of ${chunk1.endFrame - chunk1.startFrame} chunk 1 frames")
-            }
-            sink.finish { ensureNotCancelled(cancelled) }
-            createdMuxer.stop()
-            val mergeMs = SystemClock.elapsedRealtime() - mergeStartMs
             if (destination.length() <= 0L) {
                 throw IOException("Surface export produced an empty file")
             }
@@ -364,9 +446,11 @@ internal object SurfaceTranscoder {
                     "split=${chunk1.startFrame}/${plan.frameCount} ${plan.width}x${plan.height} " +
                     "${totalMs}ms (${plan.frameCount * 1000 / totalMs} fps) enc=${createdEncoder.name}/$chunk1Name " +
                     "ll=${createdEncoder.lowLatency} opRate=${createdEncoder.operatingRate} " +
-                    "prio=${createdEncoder.priority} ipf=${createdEncoder.iFrameIntervalSec}s merge=${mergeMs}ms " +
-                    "c0(seek=${chunk0Stats.seekWarmupMs} dec=${chunk0Stats.decodeWaitMs} draw=${chunk0Stats.drawMs} drain=${chunk0Stats.drainMs}) " +
-                    "c1(seek=${chunk1Stats?.seekWarmupMs} dec=${chunk1Stats?.decodeWaitMs} draw=${chunk1Stats?.drawMs} drain=${chunk1Stats?.drainMs})",
+                    "prio=${createdEncoder.priority} ipf=${createdEncoder.iFrameIntervalSec}s " +
+                    "merge=${createdWriter.mergeMs}ms maxQ=${createdWriter.maxQueueDepth} " +
+                    "writerBusy=${createdWriter.writerBusyMs}ms aacDrop=${createdWriter.audioDropPackets} " +
+                    "c0(seek=${chunk0Stats.seekWarmupMs} dec=${chunk0Stats.decodeWaitMs} draw=${chunk0Stats.drawMs} drain=${chunk0Stats.drainMs} sink=${chunk0Stats.sinkMs}ms) " +
+                    "c1(seek=${chunk1Stats?.seekWarmupMs} dec=${chunk1Stats?.decodeWaitMs} draw=${chunk1Stats?.drawMs} drain=${chunk1Stats?.drainMs} sink=${chunk1Stats?.sinkMs}ms)",
             )
             return createdEncoder.name
         } finally {
@@ -374,6 +458,7 @@ internal object SurfaceTranscoder {
             if (joinStarted) {
                 runCatching { chunk1Thread.join(10_000L) }
             }
+            runCatching { writer?.abort() }
             runCatching { decoder?.stop() }
             runCatching { decoder?.release() }
             runCatching { compositor?.close() }
@@ -381,70 +466,8 @@ internal object SurfaceTranscoder {
             runCatching { encoder?.codec?.release() }
             runCatching { encoder?.surface?.release() }
             runCatching { videoExtractor?.release() }
-            runCatching { audio?.close() }
-            runCatching { muxer?.release() }
             runCatching { spoolFile.delete() }
         }
-    }
-
-    private fun appendSpool(
-        spoolFile: File,
-        range: SurfaceTranscoderPolicy.ChunkRange,
-        fps: Int,
-        sink: MuxerSink,
-        checkActive: () -> Unit,
-    ): Int {
-        val info = MediaCodec.BufferInfo()
-        val header = ByteBuffer.allocateDirect(SPOOL_HEADER_BYTES).order(ByteOrder.BIG_ENDIAN)
-        var body = ByteBuffer.allocateDirect(SPOOL_INITIAL_BODY_BYTES)
-        var written = 0
-        FileInputStream(spoolFile).channel.use { channel ->
-            while (true) {
-                header.clear()
-                if (!readFully(channel, header, allowEofAtStart = true)) break
-                header.flip()
-                val size = header.int
-                val localPtsUs = header.long
-                val flags = header.int
-                if (size !in 1..MAX_VIDEO_SAMPLE_BYTES) {
-                    throw IllegalStateException("Invalid spooled video sample size $size")
-                }
-                if (written == 0 && (flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) == 0) {
-                    throw IllegalStateException("Chunk 1 did not start on an IDR keyframe")
-                }
-                if (size > body.capacity()) {
-                    var nextCap = body.capacity()
-                    while (nextCap < size) nextCap = minOf(MAX_VIDEO_SAMPLE_BYTES, nextCap * 2)
-                    body = ByteBuffer.allocateDirect(nextCap)
-                }
-                body.clear()
-                body.limit(size)
-                readFully(channel, body, allowEofAtStart = false)
-                body.flip()
-                val expectedPtsUs = SurfaceTranscoderPolicy.framePtsUs(range.startFrame + written, fps)
-                val expectedLocalUs = SurfaceTranscoderPolicy.framePtsUs(written, fps)
-                if (kotlin.math.abs(localPtsUs - expectedLocalUs) > 1L) {
-                    throw IllegalStateException("Chunk 1 sample $written local PTS $localPtsUs != $expectedLocalUs")
-                }
-                checkActive()
-                info.set(0, size, expectedPtsUs, flags)
-                sink.writeSample(body, info, expectedPtsUs, checkActive)
-                written++
-            }
-        }
-        return written
-    }
-
-    private fun readFully(channel: FileChannel, buffer: ByteBuffer, allowEofAtStart: Boolean): Boolean {
-        val startRemaining = buffer.remaining()
-        while (buffer.hasRemaining()) {
-            val read = channel.read(buffer)
-            if (read < 0) {
-                if (allowEofAtStart && buffer.remaining() == startRemaining) return false
-                throw EOFException("Truncated chunk 1 spool")
-            }
-        }
-        return true
     }
 
     private fun verifyCompatibleFormats(first: MediaFormat, second: MediaFormat, plan: SurfacePlan) {
@@ -522,10 +545,12 @@ internal object SurfaceTranscoder {
             throw UnsupportedOperationException("Source has no video track")
         }
         val mime = videoFormat.getString(MediaFormat.KEY_MIME)
-        if (!mime.equals(VIDEO_MIME, ignoreCase = true)) {
-            throw UnsupportedOperationException("Source video is $mime, not H.264 AVC")
+        if (!mime.equals(plan.sourceMime, ignoreCase = true) ||
+            !SurfaceTranscoderPolicy.isSupportedSdrMime(mime)
+        ) {
+            throw UnsupportedOperationException("Source video is $mime, not ${plan.sourceMime} (8-bit SDR AVC/HEVC only)")
         }
-        validateSdrAndOrientation(videoFormat)
+        validateSdrAndOrientation(videoFormat, plan.sourceMime)
         val (width, height) = visibleSize(videoFormat)
         if (width != plan.sourceWidth || height != plan.sourceHeight) {
             throw UnsupportedOperationException(
@@ -690,13 +715,14 @@ internal object SurfaceTranscoder {
         throw UnsupportedOperationException("Could not configure ${spec.name}", lastError)
     }
 
-    private fun createDecoder(inputFormat: MediaFormat, surface: Surface): MediaCodec {
+    private fun createDecoder(inputFormat: MediaFormat, surface: Surface, sourceMime: String): MediaCodec {
+        require(SurfaceTranscoderPolicy.isSupportedSdrMime(sourceMime)) { "Unsupported sourceMime $sourceMime" }
         val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
             !info.isEncoder && info.isHardwareAccelerated &&
-                info.supportedTypes.any { it.equals(VIDEO_MIME, ignoreCase = true) }
+                info.supportedTypes.any { it.equals(sourceMime, ignoreCase = true) }
         }
         if (candidates.isEmpty()) {
-            throw UnsupportedOperationException("No hardware H.264 decoder available")
+            throw UnsupportedOperationException("No hardware $sourceMime decoder available")
         }
         val maxRate = maxOf(60, 240)
         var lastError: Throwable? = null
@@ -723,7 +749,7 @@ internal object SurfaceTranscoder {
                 }
             }
         }
-        throw UnsupportedOperationException("No compatible hardware H.264 decoder", lastError)
+        throw UnsupportedOperationException("No compatible hardware $sourceMime decoder", lastError)
     }
 }
 
@@ -736,56 +762,6 @@ private class HardwareEncoder(
     val priority: Int?,
     val iFrameIntervalSec: Int,
 )
-
-private interface EncodedVideoSink {
-    fun onFormat(format: MediaFormat)
-    fun writeSample(buffer: ByteBuffer, info: MediaCodec.BufferInfo, expectedPtsUs: Long, checkActive: () -> Unit)
-}
-
-private interface EncodedAudioSource : AutoCloseable {
-    val format: MediaFormat
-    fun writeDue(muxer: MediaMuxer, track: Int, throughUs: Long, checkActive: () -> Unit)
-}
-
-private class MuxerSink(
-    private val muxer: MediaMuxer,
-    private val audio: EncodedAudioSource?,
-    private val audioTrack: Int,
-    private val fps: Int,
-) : EncodedVideoSink {
-    var encoderFormat: MediaFormat? = null
-        private set
-    private var videoTrack = -1
-    private var muxerStarted = false
-
-    override fun onFormat(format: MediaFormat) {
-        if (videoTrack >= 0) throw IllegalStateException("Encoder output format changed twice")
-        encoderFormat = format
-        videoTrack = muxer.addTrack(format)
-        if (!muxerStarted) {
-            muxer.start()
-            muxerStarted = true
-        }
-    }
-
-    override fun writeSample(
-        buffer: ByteBuffer,
-        info: MediaCodec.BufferInfo,
-        expectedPtsUs: Long,
-        checkActive: () -> Unit,
-    ) {
-        if (!muxerStarted || videoTrack < 0) {
-            throw IllegalStateException("Encoder produced a sample before its format")
-        }
-        audio?.writeDue(muxer, audioTrack, expectedPtsUs, checkActive)
-        muxer.writeSampleData(videoTrack, buffer, info)
-    }
-
-    fun finish(checkActive: () -> Unit) {
-        if (!muxerStarted) throw IllegalStateException("Encoder produced no video samples")
-        audio?.writeDue(muxer, audioTrack, Long.MAX_VALUE, checkActive)
-    }
-}
 
 private class SpoolSink(
     file: File,
@@ -855,8 +831,13 @@ private class ChunkPipeline(
     private val compositor: SurfaceCompositor,
     private val sink: EncodedVideoSink,
     private val cancelled: () -> Boolean,
+    private val webcamSource: WebcamFrameSource? = null,
     private val onFrame: (Int) -> Unit,
 ) {
+    // Allocated once at construction; ChunkPipeline already received the
+    // cancelled lambda here, so per-frame sink calls reuse this ref instead
+    // of allocating a fresh callable reference per encoded frame.
+    private val activeCheck: () -> Unit = { ensureActive() }
     private val encoderInfo = MediaCodec.BufferInfo()
     private val decoderInfo = MediaCodec.BufferInfo()
     private val totalFrames = range.endFrame - range.startFrame
@@ -1140,6 +1121,15 @@ private class ChunkPipeline(
             ensureActive()
             val index = outputIndex
             drainEncoder(0L)
+            // Advance the webcam decoder to this output frame before drawing:
+            // the precomputed time stream wins; without it, fall back to the
+            // source-timeline time (best effort — the plan contract asks B2
+            // to always emit the stream when a webcam is present). A
+            // negative time is a hidden gap and decodes nothing.
+            webcamSource?.advanceTo(
+                if (plan.hasWebcamTimes) plan.webcamTimeUs(index) else plan.sourceTimeUs(index),
+                cancelled,
+            )
             val drawStart = System.nanoTime()
             compositor.draw(index, localPtsUs)
             drawNs += System.nanoTime() - drawStart
@@ -1228,7 +1218,7 @@ private class ChunkPipeline(
             buffer.limit(info.offset + info.size)
             val rebasedPtsUs = SurfaceTranscoderPolicy.framePtsUs(range.startFrame + encodedFrames, plan.fps)
             val sinkStart = System.nanoTime()
-            sink.writeSample(buffer, info, rebasedPtsUs, ::ensureActive)
+            sink.writeSample(buffer, info, rebasedPtsUs, activeCheck)
             sinkNs += System.nanoTime() - sinkStart
             encodedFrames++
             markProgress()
@@ -1275,67 +1265,7 @@ private class ChunkPipeline(
     }
 }
 
-private class AudioPassthrough private constructor(
-    private val extractor: MediaExtractor,
-    private val trackIndex: Int,
-    override val format: MediaFormat,
-    private val audioDelayUs: Long,
-) : EncodedAudioSource {
-    private var buffer = ByteBuffer.allocateDirect(64 * 1024)
-    private val sample = MediaCodec.BufferInfo()
-    private val originUs: Long
-    private var lastWrittenUs = -1L
-
-    init {
-        extractor.selectTrack(trackIndex)
-        originUs = extractor.sampleTime
-        require(originUs >= 0L) { "Missing first AAC sample" }
-    }
-
-    override fun writeDue(muxer: MediaMuxer, track: Int, throughUs: Long, checkActive: () -> Unit) {
-        while (extractor.sampleTime >= 0L) {
-            val ptsUs = extractor.sampleTime - originUs + audioDelayUs
-            if (ptsUs > throughUs) return
-            checkActive()
-            require(ptsUs > lastWrittenUs) { "Non-monotonic AAC timestamps" }
-            val flags = extractor.sampleFlags
-            require(flags and (MediaExtractor.SAMPLE_FLAG_ENCRYPTED or MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) == 0)
-            val bytes = extractor.sampleSize
-            require(bytes in 1..MAX_AUDIO_SAMPLE_BYTES) { "Invalid AAC sample size" }
-            if (bytes > buffer.capacity()) buffer = ByteBuffer.allocateDirect(bytes.toInt())
-            buffer.clear()
-            check(extractor.readSampleData(buffer, 0) == bytes.toInt()) { "Truncated AAC sample" }
-            val sync = flags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
-            sample.set(0, bytes.toInt(), ptsUs, if (sync) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
-            muxer.writeSampleData(track, buffer, sample)
-            lastWrittenUs = ptsUs
-            extractor.advance()
-        }
-    }
-
-    override fun close() = extractor.release()
-
-    companion object {
-        fun open(file: File, audioDelayUs: Long): AudioPassthrough {
-            val extractor = MediaExtractor()
-            try {
-                extractor.setDataSource(file.path)
-                val tracks = (0 until extractor.trackCount).filter {
-                    extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-                }
-                val track = tracks.single()
-                val format = extractor.getTrackFormat(track)
-                require(format.getString(MediaFormat.KEY_MIME) == AUDIO_MIME)
-                return AudioPassthrough(extractor, track, format, audioDelayUs)
-            } catch (error: Throwable) {
-                extractor.release()
-                throw error
-            }
-        }
-    }
-}
-
-private fun validateSdrAndOrientation(format: MediaFormat) {
+private fun validateSdrAndOrientation(format: MediaFormat, sourceMime: String) {
     val rotation = formatInt(format, MediaFormat.KEY_ROTATION)
     if (((rotation % 360) + 360) % 360 != 0) {
         throw UnsupportedOperationException("Source video is rotated ($rotation degrees)")
@@ -1355,15 +1285,37 @@ private fun validateSdrAndOrientation(format: MediaFormat) {
     ) {
         throw UnsupportedOperationException("Source video carries HDR metadata")
     }
+    // 8-bit 4:2:0 SDR profile gate: only 8-bit profiles pass when the profile
+    // is declared. This rejects AVC High10/4:2:2/4:4:4 and HEVC Main10/12
+    // (and every other non-8-bit profile) without naming each one.
+    val profile = formatIntOrNull(format, MediaFormat.KEY_PROFILE)
+    if (profile != null) {
+        val allowed = if (sourceMime.equals(SurfaceTranscoderPolicy.VIDEO_MIME_HEVC, ignoreCase = true)) {
+            setOf(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain)
+        } else {
+            setOf(
+                MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline,
+                MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedBaseline,
+                MediaCodecInfo.CodecProfileLevel.AVCProfileMain,
+                MediaCodecInfo.CodecProfileLevel.AVCProfileExtended,
+                MediaCodecInfo.CodecProfileLevel.AVCProfileHigh,
+            )
+        }
+        if (profile !in allowed) {
+            throw UnsupportedOperationException(
+                "Source video profile $profile is not 8-bit SDR ($sourceMime)",
+            )
+        }
+    }
 }
 
 private fun visibleSize(format: MediaFormat): Pair<Int, Int> {
     val width = formatInt(format, MediaFormat.KEY_WIDTH)
     val height = formatInt(format, MediaFormat.KEY_HEIGHT)
-    val left = formatIntOrNull(format, MediaFormat.KEY_CROP_LEFT) ?: return width to height
-    val top = formatIntOrNull(format, MediaFormat.KEY_CROP_TOP) ?: return width to height
-    val right = formatIntOrNull(format, MediaFormat.KEY_CROP_RIGHT) ?: return width to height
-    val bottom = formatIntOrNull(format, MediaFormat.KEY_CROP_BOTTOM) ?: return width to height
+    val left = formatIntOrNull(format, KEY_CROP_LEFT) ?: return width to height
+    val top = formatIntOrNull(format, KEY_CROP_TOP) ?: return width to height
+    val right = formatIntOrNull(format, KEY_CROP_RIGHT) ?: return width to height
+    val bottom = formatIntOrNull(format, KEY_CROP_BOTTOM) ?: return width to height
     val croppedWidth = right - left + 1
     val croppedHeight = bottom - top + 1
     if (left < 0 || top < 0 || croppedWidth <= 0 || croppedHeight <= 0 ||

@@ -117,6 +117,11 @@ class HalogenTimerView @JvmOverloads constructor(
     private var runningSinceMs = 0L
     private var lastFormatted: String? = null
 
+    // Last spoken accessibility label and when it was set (frame clock):
+    // TalkBack must not be re-announced every displayed second.
+    private var lastContentDescription: String? = null
+    private var lastContentDescriptionAtMs = 0L
+
     // Memoized label formatting/measurement: the rendered text only depends
     // on the whole-second count, and its pixel width only on the string and
     // the current text size, so the 30 fps wave never re-formats or
@@ -185,6 +190,9 @@ class HalogenTimerView @JvmOverloads constructor(
         isRunning = true
         paused = false
         runningSinceMs = frameTimeMs()
+        // After the clock base moves, so the spoken duration reads the
+        // accumulated elapsed rather than a stale running-since stamp.
+        updateContentDescription(force = true)
         setWaveAdvancing(wantsWave())
         syncFrameLoop()
     }
@@ -198,6 +206,7 @@ class HalogenTimerView @JvmOverloads constructor(
         // Pausing before start must still mark the view paused and freeze the
         // preview wave; the elapsed value stays at its accumulated reading.
         paused = true
+        updateContentDescription(force = true)
         setWaveAdvancing(false)
         syncFrameLoop()
         invalidate()
@@ -318,7 +327,7 @@ class HalogenTimerView @JvmOverloads constructor(
             waveAccumulatedMs = state.waveMs
             paused = state.paused && !state.running
             lastFormatted = null
-            updateContentDescription()
+            updateContentDescription(force = true)
             if (state.running) {
                 start()
             } else {
@@ -408,9 +417,41 @@ class HalogenTimerView @JvmOverloads constructor(
         false
     }
 
-    private fun updateContentDescription() {
-        val label = formatElapsed(currentElapsedMs(frameTimeMs()))
+    /**
+     * Spoken label for TalkBack: state plus a verbal duration, e.g.
+     * `Recording, 0 minutes 12 seconds, tap for controls`. Updates are
+     * forced on state changes ([start]/[pause]) and otherwise throttled to
+     * at most once every [CONTENT_DESCRIPTION_MIN_INTERVAL_MS], so a focused
+     * pill does not re-announce every displayed second.
+     */
+    private fun updateContentDescription(force: Boolean = false) {
+        val nowMs = frameTimeMs()
+        if (
+            !force &&
+            lastContentDescription != null &&
+            nowMs - lastContentDescriptionAtMs < CONTENT_DESCRIPTION_MIN_INTERVAL_MS
+        ) {
+            return
+        }
+        val label = accessibilityLabel(currentElapsedMs(nowMs))
+        lastContentDescription = label
+        lastContentDescriptionAtMs = nowMs
         if (contentDescription != label) contentDescription = label
+    }
+
+    private fun accessibilityLabel(elapsedMs: Long): String {
+        val totalSeconds = max(0L, elapsedMs) / 1000L
+        val minutes = totalSeconds / 60
+        val seconds = totalSeconds % 60
+        fun unit(value: Long, singular: String, plural: String): String =
+            if (value == 1L) "1 $singular" else "$value $plural"
+        val duration = if (minutes > 0) {
+            "${unit(minutes, "minute", "minutes")} ${unit(seconds, "second", "seconds")}"
+        } else {
+            unit(seconds, "second", "seconds")
+        }
+        val state = if (paused) "Recording paused" else "Recording"
+        return "$state, $duration, tap for controls"
     }
 
     /**
@@ -489,6 +530,9 @@ class HalogenTimerView @JvmOverloads constructor(
         // Reference video cadence (36 frames per 1200 ms loop): avoids 120 Hz
         // redundant redraws on high-refresh displays while keeping the wave smooth.
         private const val WAVE_FRAME_INTERVAL_MS = 33L
+
+        /** Minimum spacing between spoken-label refreshes while running (state changes force one). */
+        private const val CONTENT_DESCRIPTION_MIN_INTERVAL_MS = 30_000L
 
         // Geometry fractions of pill height, measured from the reference video.
         private const val LEFT_PAD_FRACTION = 0.240f

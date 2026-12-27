@@ -550,7 +550,7 @@ class ScreenCaptureService : Service() {
      * saved-recording notice in [CaptureFailureNotice]: the screen track is
      * saved either way, but the loss must reach the user instead of staying
      * a log line. Reset at take start; [recordCameraTrackOutcome] and
-     * [endCurrentSegment] set them per segment so a paused-away or recovered
+     * [awaitSegmentEnd] set them per segment so a paused-away or recovered
      * segment's loss survives into the final verdict.
      */
     private var cameraFailureDuringTake = false
@@ -1044,6 +1044,17 @@ class ScreenCaptureService : Service() {
         }.onFailure { Log.w(TAG, "display listener unregister failed", it) }
     }
 
+    /** Phase-1 snapshot handed across the lock-free drain wait of a rotation switch. */
+    private inner class RotationFallback(
+        /** Segments whose outcomes the lock-free phase 2 must still process. */
+        val pending: List<Segment>,
+        val pauseOffsetMs: Long,
+        val oldSegment: Segment?,
+        /** Display size snapshotted at phase 1; phase 3 re-reads metrics and prefers the newest. */
+        val rawWidth: Int,
+        val rawHeight: Int,
+    )
+
     /**
      * A display size change during a take (the finalizer thread; serialized
      * under [captureLock] with pause/resume/stop). When the encoded size for
@@ -1055,16 +1066,69 @@ class ScreenCaptureService : Service() {
      * holds), and telemetry re-locks to the new segment's raw size so taps
      * in it map 1:1 into its full frame. While paused this is a no-op —
      * resume computes the then-current size and starts there.
+     *
+     * Two-phase like [pauseInternal]: phase 1 runs under [captureLock] and
+     * never awaits a segment drain (each drain can wait
+     * [SEGMENT_DRAIN_TIMEOUT_S] per track, so awaiting under the lock would
+     * park pause/stop/start behind the switch). The overlapped path prepares
+     * the next encoder while the current segment still captures; the
+     * single-encoder sequential fallback requests the old segment's end
+     * under the lock, drops the lock, awaits the pending outcomes outside
+     * it, then re-acquires the lock, revalidates state and re-reads the
+     * display metrics before binding a replacement at the newest size. The
+     * whole switch retries at most [MAX_DISPLAY_SIZE_SWITCH_ATTEMPTS] times.
      */
-    private fun handleDisplaySizeChanged() = synchronized(captureLock) {
-        if (!recording || paused || stopping) return@synchronized
+    private fun handleDisplaySizeChanged() {
+        var attempts = 0
+        while (attempts < MAX_DISPLAY_SIZE_SWITCH_ATTEMPTS) {
+            attempts++
+            val fallback = synchronized(captureLock) {
+                handleDisplaySizeChangedPhase1()
+            } ?: return
+            // Phase 2, outside captureLock: the old segment's drains (video
+            // EOS flush, microphone/camera finish) complete here instead of
+            // parking every captureLock waiter behind them.
+            awaitPendingSegmentOutcomes(fallback.pending)
+            val switched = synchronized(captureLock) {
+                bindRotatedSegmentAfterFallback(fallback)
+            }
+            if (switched) return
+            // False means preparing the replacement at the newest size was
+            // refused (phase 3 stands down cleanly, returning true, when a
+            // stop/pause/resume superseded the switch during the wait), so
+            // loop and retry the bounded switch: phase 1 then finds the
+            // display detached with the old segment already ended and its
+            // outcome already accounted for.
+            if (!recording || paused || stopping) return
+        }
+        Log.e(TAG, "could not start a capture segment at the rotated display size")
+        CaptureSession.onCaptureInterrupted(
+            encoderFailureMessage("Could not continue the recording after rotation."),
+        )
+    }
+
+    /**
+     * Phase 1 of a rotation switch; must run under [captureLock]. Returns
+     * null when the switch is fully handled here (overlapped path, no-op, or
+     * a clean stand-down/failure already reported), or a [RotationFallback]
+     * snapshot when the sequential fallback needs its lock-free phase 2.
+     * Performs no drain awaits.
+     */
+    private fun handleDisplaySizeChangedPhase1(): RotationFallback? {
+        if (!recording || paused || stopping) return null
         val metrics = displayMetrics()
         val rawWidth = metrics.widthPixels and 1.inv()
         val rawHeight = metrics.heightPixels and 1.inv()
-        if (rawWidth <= 0 || rawHeight <= 0) return@synchronized
+        if (rawWidth <= 0 || rawHeight <= 0) return null
         val (newEncodeWidth, newEncodeHeight) = resolveSupportedEncodeSize(rawWidth, rawHeight)
         if (newEncodeWidth == currentEncodeWidth && newEncodeHeight == currentEncodeHeight) {
-            return@synchronized
+            // No-op only while a live segment is actually capturing at the
+            // current size. After a fallback phase 1 ended the old segment
+            // (a bounded retry re-enters here with the display rotated back
+            // to the old size), there is no live segment and the switch must
+            // still bind a fresh one below.
+            val liveSegment = synchronized(segments) { segments.lastOrNull() }
+            if (liveSegment != null && !liveSegment.endRequested) return null
         }
         val fromWidth = currentEncodeWidth
         val fromHeight = currentEncodeHeight
@@ -1085,38 +1149,36 @@ class ScreenCaptureService : Service() {
         // of a switch, and none of it needs to occupy the boundary gap. The
         // display surface is only swapped once the new encoder can take
         // frames immediately, and the old segment's drains complete
-        // alongside the new segment instead of delaying it.
-        var prepared = prepareSegment(
+        // alongside the new segment instead of delaying it. prepareSegment
+        // itself stays under the lock: it performs no drain awaits, and it
+        // indexes into the segment list that pause/resume/stop also mutate
+        // under this lock.
+        val prepared = prepareSegment(
             pauseOffsetMs = pauseOffsetMs,
             encodeWidth = newEncodeWidth,
             encodeHeight = newEncodeHeight,
             rawWidth = rawWidth,
             rawHeight = rawHeight,
         )
-        if (prepared == null) {
-            // A device with a single encoder instance may refuse the second
-            // one while the first is live. Fall back to the sequential
-            // switch: end the current segment first, then prepare and bind
-            // its replacement (the pre-overlap order).
-            Log.w(TAG, "overlapped segment prepare failed; falling back to a sequential switch")
-            val fallbackBoundaryMonoUs = System.nanoTime() / 1000L
-            runCatching { virtualDisplay?.surface = null }
+        if (prepared != null) {
+            if (stopping) {
+                // A stop landed while the replacement was being prepared
+                // (handleStopAction sets the flag without this lock): leave the
+                // take ending on the current segment instead of binding a new
+                // one over it.
+                releasePreparedSegment(prepared)
+                return null
+            }
+            // Re-lock telemetry to the new frame before the detach: taps made
+            // while the boundary completes already belong to the rotated
+            // display, and the remap assigns them to the following segment.
             TelemetryClient.setScreenSize(rawWidth, rawHeight, this)
-            if (oldSegment != null) endCurrentSegment(fallbackBoundaryMonoUs)
-            if (stopping) return@synchronized
-            prepared = prepareSegment(
-                pauseOffsetMs = pauseOffsetMs,
-                encodeWidth = newEncodeWidth,
-                encodeHeight = newEncodeHeight,
-                rawWidth = rawWidth,
-                rawHeight = rawHeight,
-            )
-            if (prepared == null) {
-                Log.e(TAG, "could not start the rotated capture segment")
-                CaptureSession.onCaptureInterrupted(
-                    encoderFailureMessage("Could not continue the recording after rotation."),
-                )
-                return@synchronized
+            val boundaryMonoUs = System.nanoTime() / 1000L
+            // Same detach-first order as pause: SurfaceFlinger disconnects from
+            // the old encoder before its surface is released in the drain.
+            runCatching { virtualDisplay?.surface = null }
+            if (oldSegment != null && !oldSegment.endRequested) {
+                requestSegmentEnd(oldSegment, boundaryMonoUs)
             }
             try {
                 bindSegmentSurface(prepared)
@@ -1127,28 +1189,97 @@ class ScreenCaptureService : Service() {
                 CaptureSession.onCaptureInterrupted(
                     encoderFailureMessage("Could not continue the recording after rotation."),
                 )
-                return@synchronized
+                return null
             }
+            // The new segment is capturing now; the old segment's drains (video
+            // EOS flush, microphone/camera finish) complete alongside it instead
+            // of occupying the boundary. The new microphone starts at once (the
+            // old recorder was stopped by requestSegmentEnd); its camera waits
+            // only for the old camera latch (see startSegmentAudio).
             startSegmentAudio(prepared, oldSegment?.cameraTrack)
-            return@synchronized
+            return null
         }
-        if (stopping) {
-            // A stop landed while the replacement was being prepared
-            // (handleStopAction sets the flag without this lock): leave the
-            // take ending on the current segment instead of binding a new
-            // one over it.
-            releasePreparedSegment(prepared)
-            return@synchronized
-        }
-        // Re-lock telemetry to the new frame before the detach: taps made
-        // while the boundary completes already belong to the rotated
-        // display, and the remap assigns them to the following segment.
-        TelemetryClient.setScreenSize(rawWidth, rawHeight, this)
-        val boundaryMonoUs = System.nanoTime() / 1000L
-        // Same detach-first order as pause: SurfaceFlinger disconnects from
-        // the old encoder before its surface is released in the drain.
+        // A device with a single encoder instance may refuse the second one
+        // while the first is live. Fall back to the sequential switch: under
+        // the lock, detach the display and request the old segment's end
+        // (non-blocking), snapshot everything phase 3 needs, and return the
+        // pending outcomes for the caller to await WITHOUT the lock held —
+        // the previous shape awaited them here and parked captureLock for up
+        // to three SEGMENT_DRAIN_TIMEOUT_S waits.
+        Log.w(TAG, "overlapped segment prepare failed; falling back to a sequential switch")
+        val fallbackBoundaryMonoUs = System.nanoTime() / 1000L
         runCatching { virtualDisplay?.surface = null }
-        if (oldSegment != null) requestSegmentEnd(oldSegment, boundaryMonoUs)
+        TelemetryClient.setScreenSize(rawWidth, rawHeight, this)
+        if (oldSegment != null && !oldSegment.endRequested) {
+            requestSegmentEnd(oldSegment, fallbackBoundaryMonoUs)
+        }
+        // No second end request can sneak in below: requestEndOfPendingSegments
+        // skips a segment whose end was already requested, and returns every
+        // segment whose outcome still needs processing for phase 2.
+        val pending = requestEndOfPendingSegments(fallbackBoundaryMonoUs)
+        return RotationFallback(
+            pending = pending,
+            pauseOffsetMs = pauseOffsetMs,
+            oldSegment = oldSegment,
+            rawWidth = rawWidth,
+            rawHeight = rawHeight,
+        )
+    }
+
+    /**
+     * Phase 3 of a rotation switch; must run under [captureLock], after the
+     * lock-free drain wait. Revalidates state, re-reads the display metrics
+     * (the size may have changed again during the wait — the newest size
+     * wins), then prepares and binds the replacement segment. Returns true
+     * when the switch is settled: bound, cleanly stood down for a superseding
+     * stop/pause/resume, or already reported interrupted. False means the
+     * replacement prepare was refused and the bounded caller loop retries.
+     */
+    private fun bindRotatedSegmentAfterFallback(fallback: RotationFallback): Boolean {
+        // A stop claimed the take, or a pause (whose resume starts its own
+        // segment at the then-current size) superseded the switch while the
+        // drains ran outside the lock. Either way the ended old segment is
+        // accounted for by that path; binding another here would resurrect a
+        // stopped take or double-bind over a resumed one.
+        if (stopping || !recording || paused) return true
+        val lastSegment = synchronized(segments) { segments.lastOrNull() }
+        if (lastSegment !== fallback.oldSegment) {
+            // A newer segment was bound meanwhile (pause+resume during the
+            // wait): this switch has been superseded.
+            return true
+        }
+        val metrics = displayMetrics()
+        val newestRawWidth = metrics.widthPixels and 1.inv()
+        val newestRawHeight = metrics.heightPixels and 1.inv()
+        val (targetRawWidth, targetRawHeight) = if (newestRawWidth > 0 && newestRawHeight > 0) {
+            newestRawWidth to newestRawHeight
+        } else {
+            fallback.rawWidth to fallback.rawHeight
+        }
+        if (targetRawWidth != fallback.rawWidth || targetRawHeight != fallback.rawHeight) {
+            Log.i(
+                TAG,
+                "display changed again during the rotation switch; " +
+                    "binding the replacement at the newest ${targetRawWidth}x$targetRawHeight",
+            )
+        }
+        val (targetEncodeWidth, targetEncodeHeight) =
+            resolveSupportedEncodeSize(targetRawWidth, targetRawHeight)
+        // No early return when the newest size equals the pre-rotation size:
+        // phase 1 already ended the old segment and detached the surface, so
+        // a fresh segment must be bound at whatever the size now is.
+        TelemetryClient.setScreenSize(targetRawWidth, targetRawHeight, this)
+        val prepared = prepareSegment(
+            pauseOffsetMs = fallback.pauseOffsetMs,
+            encodeWidth = targetEncodeWidth,
+            encodeHeight = targetEncodeHeight,
+            rawWidth = targetRawWidth,
+            rawHeight = targetRawHeight,
+        )
+        if (prepared == null) {
+            Log.w(TAG, "rotated segment prepare refused after the old segment ended; retrying switch")
+            return false
+        }
         try {
             bindSegmentSurface(prepared)
         } catch (error: Throwable) {
@@ -1158,14 +1289,13 @@ class ScreenCaptureService : Service() {
             CaptureSession.onCaptureInterrupted(
                 encoderFailureMessage("Could not continue the recording after rotation."),
             )
-            return@synchronized
+            return true
         }
-        // The new segment is capturing now; the old segment's drains (video
-        // EOS flush, microphone/camera finish) complete alongside it instead
-        // of occupying the boundary. The new microphone starts at once (the
-        // old recorder was stopped by requestSegmentEnd); its camera waits
-        // only for the old camera latch (see startSegmentAudio).
-        startSegmentAudio(prepared, oldSegment?.cameraTrack)
+        // The previous camera latch was already awaited outside the lock in
+        // phase 2 (awaitPendingSegmentOutcomes), so startSegmentAudio's wait
+        // on it returns immediately here.
+        startSegmentAudio(prepared, fallback.oldSegment?.cameraTrack)
+        return true
     }
 
     // ------------------------------------------------------------------ //
@@ -1441,7 +1571,7 @@ class ScreenCaptureService : Service() {
         // `hasSamples` validates the AAC file, so a microphone failure that
         // left a readable track counts as interrupted (audio may still be
         // incomplete), while a zero-sample loss keeps the existing
-        // immediate "microphone unavailable" toast from endCurrentSegment.
+        // immediate "microphone unavailable" toast from awaitSegmentEnd.
         val segmentSnapshot = plan.segmentSnapshot
         val anyCameraFailure = cameraFailureDuringTake ||
             segmentSnapshot.any { it.cameraTrack?.failed == true }
@@ -1623,12 +1753,6 @@ class ScreenCaptureService : Service() {
         }
     }
 
-    private fun endCurrentSegment(endedMonoUs: Long = System.nanoTime() / 1000L) {
-        val pending = synchronized(captureLock) { requestEndOfPendingSegments(endedMonoUs) }
-        if (pending.isEmpty()) return
-        awaitPendingSegmentOutcomes(pending)
-    }
-
     /**
      * Requests [segment]'s end at [endedMonoUs] without waiting for it: the
      * drain thread signals EOS, the microphone stops at the boundary and the
@@ -1709,8 +1833,7 @@ class ScreenCaptureService : Service() {
         // after an unexpected drop already had its camera outcome recorded,
         // so never count the same handle twice.
         segment.cameraTrack?.let { handle ->
-            if (!segment.cameraOutcomeRecorded) {
-                segment.cameraOutcomeRecorded = true
+            if (segment.cameraOutcomeRecorded.compareAndSet(false, true)) {
                 val stopped = handle.stopped.await(SEGMENT_DRAIN_TIMEOUT_S, TimeUnit.SECONDS)
                 recordCameraTrackOutcome(
                     index = segment.index,
@@ -2996,8 +3119,7 @@ class ScreenCaptureService : Service() {
         var cameraTrack: CameraBubble.TrackHandle? = null
 
         /** True once this segment's camera handle outcome was counted. */
-        @Volatile
-        var cameraOutcomeRecorded = false
+        val cameraOutcomeRecorded = java.util.concurrent.atomic.AtomicBoolean(false)
 
         @Volatile
         var endRequested = false
@@ -3322,7 +3444,7 @@ class ScreenCaptureService : Service() {
                     this,
                     File(segmentDir, "webcam-$index.mp4"),
                 )
-                // Stored even when the recorder failed: endCurrentSegment
+                // Stored even when the recorder failed: awaitSegmentEnd
                 // logs why and the camera join skips failed handles. Keeping
                 // the handle is also what lets a later segment (pause or
                 // resume, a recovered encoder) try the camera again instead
@@ -3559,8 +3681,7 @@ class ScreenCaptureService : Service() {
                 }
             }
             segment.cameraTrack?.let { handle ->
-                if (!segment.cameraOutcomeRecorded) {
-                    segment.cameraOutcomeRecorded = true
+                if (segment.cameraOutcomeRecorded.compareAndSet(false, true)) {
                     CameraBubble.stopTrackSegment(handle)
                     cameraStopped = handle.stopped.await(SEGMENT_DRAIN_TIMEOUT_S, TimeUnit.SECONDS)
                     cameraHandle = handle
@@ -3893,6 +4014,9 @@ class ScreenCaptureService : Service() {
         private const val COLOR_MIC_LIVE = 0xFF64748B.toInt()
         private const val MAX_SAMPLE_BYTES = 8 * 1024 * 1024
         private const val MAX_RECOVERY_ATTEMPTS = 3
+
+        /** Bounded retries for a rotation segment switch whose replacement prepare keeps being refused. */
+        private const val MAX_DISPLAY_SIZE_SWITCH_ATTEMPTS = 3
 
         /**
          * Consecutive camera segments that may fail before the track is given

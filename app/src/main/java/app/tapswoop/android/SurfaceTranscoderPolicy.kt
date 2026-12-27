@@ -20,10 +20,12 @@ internal object SurfaceTranscoderPolicy {
 
     /**
      * Chunk 0 runs the MediaMuxer + audio interleaving in parallel with chunk 1's
-     * spool write. Giving chunk 0 slightly fewer frames balances their finish
-     * times so neither thread idles before the spool merge.
+     * spool write. MediaMuxer and AudioPassthrough now run off the encode thread
+     * on the dedicated MuxerWriter thread, so chunk 0 no longer needs a smaller
+     * share to compensate for muxer work: an even 50/50 GOP-aligned split
+     * balances finish times and neither encode thread idles before the merge.
      */
-    const val DEFAULT_CHUNK0_SHARE = 0.45
+    const val DEFAULT_CHUNK0_SHARE = 0.50
 
     private data class LevelLimit(
         val flag: Int,
@@ -135,14 +137,21 @@ internal object SurfaceTranscoderPolicy {
             }
         }
         val maxUs = sourceDurationUs.toDouble()
+        // Within one piece the timeline must be non-decreasing: equal neighbours
+        // are legal because slow-motion (speed < 1) repeats a source instant
+        // across consecutive output frames. A backward jump within a piece is
+        // still rejected. At a piece boundary the source may jump anywhere
+        // (a cut) -- forward to the next clip or backward for a replay -- so
+        // only the finite/bounds checks above apply there.
+        val pieceStartSet = pieceStarts.toSet()
         for (i in sourceMap.indices) {
             val t = sourceMap[i]
             require(t.isFinite() && t >= 0.0 && t <= maxUs) {
                 "sourceMap[$i]=$t out of [0, $maxUs]"
             }
-            if (i > 0) {
-                require(t > sourceMap[i - 1]) {
-                    "sourceMap must be strictly increasing at $i ($t <= ${sourceMap[i - 1]})"
+            if (i > 0 && i !in pieceStartSet) {
+                require(t >= sourceMap[i - 1]) {
+                    "sourceMap must be non-decreasing within a piece at $i ($t < ${sourceMap[i - 1]})"
                 }
             }
         }
@@ -169,6 +178,201 @@ internal object SurfaceTranscoderPolicy {
     fun frameBoundaryUs(currentPtsUs: Long, nextPtsUs: Long, fps: Int): Double =
         maxOf((currentPtsUs + nextPtsUs) / 2.0, nextPtsUs.toDouble() - 500_000.0 / fps)
 
+    /** Supported SurfacePlan versions: v1 passthrough, v2 trimmed, v3 superset. */
+    fun validatePlanVersion(version: Int) {
+        require(version in 1..3) { "Unsupported SurfacePlan version $version" }
+    }
+
+    /**
+     * 8-bit 4:2:0 SDR source mimes the hardware decoder path accepts. The mime
+     * alone does not prove bit depth or transfer function; SurfaceTranscoder
+     * additionally gates on profile and color metadata (rejecting 10-bit/HDR).
+     */
+    fun isSupportedSdrMime(mime: String?): Boolean =
+        mime != null &&
+            (mime.equals(VIDEO_MIME_AVC, ignoreCase = true) ||
+                mime.equals(VIDEO_MIME_HEVC, ignoreCase = true))
+
+    const val VIDEO_MIME_AVC = "video/avc"
+    const val VIDEO_MIME_HEVC = "video/hevc"
+
+    /** Validates one atlas sub-rectangle against the atlas pixel bounds. */
+    fun validateAtlasRect(rect: FloatArray, atlasWidth: Int = 4096, atlasHeight: Int = 4096) {
+        require(rect.size == 4) { "atlas rect must have 4 floats, has ${rect.size}" }
+        require(atlasWidth in 1..4096 && atlasHeight in 1..4096) {
+            "atlas bounds ${atlasWidth}x$atlasHeight outside 4096x4096"
+        }
+        val x = rect[0]
+        val y = rect[1]
+        val w = rect[2]
+        val h = rect[3]
+        require(rect.all { it.isFinite() }) { "atlas rect must be finite" }
+        require(x >= 0f && y >= 0f && w > 0f && h > 0f) {
+            "atlas rect x=$x y=$y w=$w h=$h must be positive"
+        }
+        require(x + w <= atlasWidth.toFloat() && y + h <= atlasHeight.toFloat()) {
+            "atlas rect [$x,$y,$w,$h] exceeds ${atlasWidth}x$atlasHeight"
+        }
+    }
+
+    /** One caption pose frame: exactly [SurfacePlan.CAPTION_POSE_SIZE] finite floats. */
+    fun validateCaptionPose(pose: FloatArray) {
+        require(pose.size == SurfacePlan.CAPTION_POSE_SIZE) {
+            "caption pose must have ${SurfacePlan.CAPTION_POSE_SIZE} floats, has ${pose.size}"
+        }
+        require(pose.all { it.isFinite() }) { "caption pose must be finite" }
+    }
+
+    /** One webcam pose frame: exactly [SurfacePlan.WEBCAM_POSE_SIZE] finite floats. */
+    fun validateWebcamPose(pose: FloatArray) {
+        require(pose.size == SurfacePlan.WEBCAM_POSE_SIZE) {
+            "webcam pose must have ${SurfacePlan.WEBCAM_POSE_SIZE} floats, has ${pose.size}"
+        }
+        require(pose.all { it.isFinite() }) { "webcam pose must be finite" }
+    }
+
+    /**
+     * An annotation is visible over [startFrame, endFrame) at one atlas rect.
+     * [layoutRect] is its destination rect (x,y,w,h) in source pixels,
+     * top-left origin, pre-camera (the compositor applies the per-frame
+     * camera pose); it may extend partially outside the source frame, where
+     * the draw is clipped, but it must be finite with a sane positive size.
+     */
+    fun validateAnnotationEntry(
+        startFrame: Int,
+        endFrame: Int,
+        rectIndex: Int,
+        layoutRect: FloatArray,
+        frameCount: Int,
+        rectCount: Int,
+    ) {
+        require(layoutRect.size == 4) { "annotation layout rect must have 4 floats, has ${layoutRect.size}" }
+        require(startFrame >= 0 && endFrame > startFrame && endFrame <= frameCount) {
+            "annotation [$startFrame, $endFrame) outside frameCount $frameCount"
+        }
+        require(rectIndex in 0 until rectCount) {
+            "annotation rectIndex $rectIndex outside rectCount $rectCount"
+        }
+        require(layoutRect.all { it.isFinite() }) { "annotation layout rect must be finite" }
+        require(layoutRect[2] > 0f && layoutRect[3] > 0f && layoutRect[2] <= 8192f && layoutRect[3] <= 8192f) {
+            "annotation layout size ${layoutRect[2]}x${layoutRect[3]} must be in (0, 8192]"
+        }
+    }
+
+    /**
+     * A blur rect visible over [startFrame, endFrame). [rect] is in source
+     * pixels (top-left origin, pre-camera; callers pass the source frame
+     * size as [frameWidth]x[frameHeight] and the compositor camera-transforms
+     * it). [strengthPx] is the Gaussian sigma in source pixels;
+     * [colorRgba] is a straight (non-premultiplied) RGBA tint, each 0..1.
+     */
+    fun validateBlurEntry(
+        startFrame: Int,
+        endFrame: Int,
+        rect: FloatArray,
+        strengthPx: Float,
+        colorRgba: FloatArray,
+        frameCount: Int,
+        frameWidth: Int,
+        frameHeight: Int,
+    ) {
+        require(rect.size == 4) { "blur rect must have 4 floats, has ${rect.size}" }
+        require(colorRgba.size == 4) { "blur tint must have 4 floats, has ${colorRgba.size}" }
+        require(startFrame >= 0 && endFrame > startFrame && endFrame <= frameCount) {
+            "blur [$startFrame, $endFrame) outside frameCount $frameCount"
+        }
+        require(frameWidth > 0 && frameHeight > 0) { "invalid frame size ${frameWidth}x$frameHeight" }
+        val x = rect[0]
+        val y = rect[1]
+        val w = rect[2]
+        val h = rect[3]
+        require(rect.all { it.isFinite() }) { "blur rect must be finite" }
+        require(w > 0f && h > 0f && w <= 4096f && h <= 4096f) {
+            "blur rect size ${w}x$h must be positive and <= 4096"
+        }
+        require(x >= 0f && y >= 0f && x + w <= frameWidth.toFloat() && y + h <= frameHeight.toFloat()) {
+            "blur rect [$x,$y,$w,$h] outside ${frameWidth}x$frameHeight"
+        }
+        require(strengthPx.isFinite() && strengthPx in 0f..120f) {
+            "blur strengthPx $strengthPx outside 0..120"
+        }
+        require(colorRgba.all { it.isFinite() && it in 0f..1f }) {
+            "blur tint components must be finite and in 0..1"
+        }
+    }
+
+    /**
+     * The webcam bubble header. [rect] is the static fallback rect in output
+     * pixels (top-left origin); [rotationDeg] is the clockwise rotation to
+     * apply to the raw decoded buffer to upright it; [cropRect] is a
+     * normalized (0..1, w>0,h>0) crop in upright-display coordinates;
+     * [shadowAlpha]/[rimAlpha] are 0..1 effect strengths.
+     */
+    fun validateWebcamHeader(
+        rect: FloatArray,
+        radiusPx: Float,
+        rotationDeg: Int,
+        cropRect: FloatArray,
+        shadowAlpha: Float,
+        rimAlpha: Float,
+        outputWidth: Int,
+        outputHeight: Int,
+    ) {
+        require(rect.size == 4) { "webcam rect must have 4 floats, has ${rect.size}" }
+        require(cropRect.size == 4) { "webcam crop rect must have 4 floats, has ${cropRect.size}" }
+        require(outputWidth > 0 && outputHeight > 0) { "invalid output size ${outputWidth}x$outputHeight" }
+        val x = rect[0]
+        val y = rect[1]
+        val w = rect[2]
+        val h = rect[3]
+        require(rect.all { it.isFinite() } && radiusPx.isFinite()) { "webcam header must be finite" }
+        require(w > 0f && h > 0f && radiusPx >= 0f && radiusPx <= minOf(w, h) / 2f) {
+            "webcam rect ${w}x$h radius $radiusPx invalid"
+        }
+        require(x >= 0f && y >= 0f && x + w <= outputWidth.toFloat() && y + h <= outputHeight.toFloat()) {
+            "webcam rect [$x,$y,$w,$h] outside ${outputWidth}x$outputHeight"
+        }
+        require(rotationDeg in WEBCAM_ROTATION_DEGREES) {
+            "webcam rotationDeg $rotationDeg not in $WEBCAM_ROTATION_DEGREES"
+        }
+        require(cropRect.all { it.isFinite() }) { "webcam crop rect must be finite" }
+        // 1e-4 slack absorbs JSON decimal->float rounding at the far edge.
+        require(
+            cropRect[0] >= 0f && cropRect[1] >= 0f &&
+                cropRect[2] > 0f && cropRect[3] > 0f &&
+                cropRect[0] + cropRect[2] <= 1.0001f &&
+                cropRect[1] + cropRect[3] <= 1.0001f,
+        ) {
+            "webcam crop rect must be normalized inside [0,1] with positive size"
+        }
+        require(shadowAlpha.isFinite() && shadowAlpha in 0f..1f) {
+            "webcam shadowAlpha $shadowAlpha outside 0..1"
+        }
+        require(rimAlpha.isFinite() && rimAlpha in 0f..1f) {
+            "webcam rimAlpha $rimAlpha outside 0..1"
+        }
+    }
+
+    val WEBCAM_ROTATION_DEGREES: Set<Int> = setOf(0, 90, 180, 270)
+
+    /** Upper bound for a webcam time-stream entry (6 h in microseconds). */
+    const val MAX_WEBCAM_TIME_US = 21_600_000_000.0
+
+    /**
+     * One `webcamTimesUs` entry per output frame: finite, >= -1.0, where
+     * < 0 means the webcam is hidden/a gap (no decode); >= 0 is microseconds
+     * relative to the webcam track's first presented frame.
+     */
+    fun validateWebcamTimesUs(timesUs: DoubleArray, frameCount: Int) {
+        require(timesUs.size == frameCount) { "webcamTimesUs size ${timesUs.size} != $frameCount" }
+        for (i in timesUs.indices) {
+            val t = timesUs[i]
+            require(t.isFinite() && t >= -1.0 && t <= MAX_WEBCAM_TIME_US) {
+                "webcamTimesUs[$i]=$t outside [-1, $MAX_WEBCAM_TIME_US]"
+            }
+        }
+    }
+
     fun csdMatches(
         aCsd0: ByteArray?,
         aCsd1: ByteArray?,
@@ -181,4 +385,88 @@ internal object SurfaceTranscoderPolicy {
         if (aCsd1 == null || bCsd1 == null) return false
         return aCsd1.contentEquals(bCsd1)
     }
+}
+
+/**
+ * Exact absolute-PTS AAC priming policy (pure, JVM-testable).
+ *
+ * Mirrors `androidAacPriming.ts`: only confirmed whole AAC-LC packets are ever
+ * dropped (at most [MAX_DROP_PACKETS], and only when the measured delay is
+ * within [TOLERANCE_SAMPLES] of a whole number of packets). A sub-packet
+ * residual never drops a packet that is more than half real audio; instead
+ * [packetPtsUs] shifts the written timeline by that residual.
+ *
+ * [packetPtsUs] is ordinal-based: `ordinal` is the source packet index as
+ * read from the extractor (0-based, counting packets dropped at open), and
+ * `expectedUs` is the absolute container time at which real audio should
+ * start (`originPtsUs + audioDelayUs`, or `0 + preparedDelay` for a prepared
+ * file). Packet `dropPackets` lands exactly on `expectedUs`; earlier packets
+ * land before it (callers drop them at open and never write them). Because
+ * the timestamp derives from the ordinal with exact integer rounding, it is
+ * strictly monotonic, immune to container timescale rounding, and drifts by
+ * less than 1 us over 14k+ packets -- with no overflow for 6 h of audio.
+ */
+internal object AacPrimingPolicy {
+    const val SAMPLES_PER_PACKET = 1024
+    const val TOLERANCE_SAMPLES = 16
+    const val MAX_DROP_PACKETS = 2
+
+    private const val MICROS_PER_SECOND = 1_000_000L
+    private const val MICROS_NUMERATOR_PER_PACKET = SAMPLES_PER_PACKET * MICROS_PER_SECOND // 1_024_000_000
+
+    /** Exact AAC-LC packet duration in microseconds at [sampleRate]. */
+    fun packetDurationUs(sampleRate: Int): Double {
+        require(sampleRate > 0) { "Invalid sample rate $sampleRate" }
+        return SAMPLES_PER_PACKET * 1_000_000.0 / sampleRate
+    }
+
+    /**
+     * Whole priming packets to drop, given the absolute time real audio was
+     * expected ([expectedUs]) and the first extractor packet's container time
+     * ([firstUs]). Returns 0 unless the delay rounds to 1..[MAX_DROP_PACKETS]
+     * packets within [TOLERANCE_SAMPLES] samples.
+     */
+    fun computeDropPackets(expectedUs: Long, firstUs: Long, sampleRate: Int): Int {
+        require(sampleRate > 0) { "Invalid sample rate $sampleRate" }
+        val delayUs = firstUs - expectedUs
+        if (delayUs <= 0L) return 0
+        // Guard the multiplication: a delay this large is far past the drop
+        // cap, so the mirrored TS result is 0 (never drop) rather than overflow.
+        if (delayUs > Long.MAX_VALUE / sampleRate) return 0
+        val delaySamples = roundHalfUp(delayUs * sampleRate.toLong(), MICROS_PER_SECOND)
+        val packets = roundHalfUp(delaySamples, SAMPLES_PER_PACKET.toLong())
+        if (packets !in 1L..MAX_DROP_PACKETS.toLong()) return 0
+        val residual = delaySamples - packets * SAMPLES_PER_PACKET
+        return if (kotlin.math.abs(residual) <= TOLERANCE_SAMPLES) packets.toInt() else 0
+    }
+
+    /**
+     * Absolute container PTS for source packet [ordinal] (see class doc).
+     * Uses exact integer rounding; no floating point, no drift accumulation.
+     */
+    fun packetPtsUs(ordinal: Int, dropPackets: Int, sampleRate: Int, expectedUs: Long): Long {
+        require(sampleRate > 0) { "Invalid sample rate $sampleRate" }
+        require(ordinal >= 0) { "Invalid packet ordinal $ordinal" }
+        require(dropPackets >= 0) { "Invalid drop count $dropPackets" }
+        val shifted = (ordinal - dropPackets).toLong()
+        // |shifted| <= Int range, so |shifted * 1_024_000_000| < 2.2e18 fits Long.
+        val numerator = shifted * MICROS_NUMERATOR_PER_PACKET
+        val offsetUs = if (numerator >= 0L) {
+            roundHalfUp(numerator, sampleRate.toLong())
+        } else {
+            -roundHalfUp(-numerator, sampleRate.toLong())
+        }
+        return expectedUs + offsetUs
+    }
+
+    /**
+     * True when [ptsUs] must not be written because it reached the video
+     * duration cap. [maxDurationUs] <= 0 or [Long.MAX_VALUE] means "no cap".
+     * Mirrors the TS `sample >= outputSamples` drop.
+     */
+    fun shouldStopAtDuration(ptsUs: Long, maxDurationUs: Long): Boolean =
+        maxDurationUs > 0L && maxDurationUs != Long.MAX_VALUE && ptsUs >= maxDurationUs
+
+    private fun roundHalfUp(numerator: Long, denominator: Long): Long =
+        (numerator + denominator / 2L) / denominator
 }

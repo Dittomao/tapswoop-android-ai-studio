@@ -105,6 +105,16 @@ TapSwoop is a modified version of the open-source Recordly editor.
     is recorded in the source repository (package.json/lockfiles and upstream
     THIRD_PARTY_NOTICES.md).
 
+16. Bundled wallpapers
+    - Seven wallpapers under renderer/wallpapers/ (aurora-mesh.png by Sandeep
+      Kumar, lavender-waves.png by pinkyartz, ember-grain.jpg, iris-grain.jpg,
+      violet-haze.jpg and midnight-gradient.jpg by MagicPattern, and
+      blue-glass.jpg by Alex Shuper) are used under the Unsplash License
+      (https://unsplash.com/license): free for commercial and non-commercial
+      use; attribution appreciated but not required.
+    - emerald-nebula.jpg is original procedural artwork generated for
+      TapSwoop (no third-party source material).
+
 Questions: Shreyas Neerubhavi (TapSwoop) — neerubhavidittomao@gmail.com
 Privacy: https://tapswoop-android.web.app/privacy
 Terms:   https://tapswoop-android.web.app/terms

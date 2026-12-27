@@ -67,6 +67,14 @@ class TapSwoopServer(
     private val exportWriter: ((String, Long, InputStream, Long) -> JSONObject)? = null,
     /** Hard per-request wall-clock deadline; the watchdog closes stalled sockets. */
     private val requestDeadlineMs: Long = DEFAULT_REQUEST_DEADLINE_MS,
+    /**
+     * Sends [cspPolicy] as an enforced `Content-Security-Policy` by default.
+     * `false` sends the same policy as `Content-Security-Policy-Report-Only`
+     * instead, so a policy change can be observed live before it is enforced.
+     */
+    private val enforceCsp: Boolean = true,
+    /** Policy sent on every response by `writeHeaders` unless a caller supplies its own. */
+    private val cspPolicy: String = DEFAULT_CSP_POLICY,
 ) {
     private val socket: ServerSocket = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
     private val pool: ExecutorService = ThreadPoolExecutor(
@@ -369,13 +377,14 @@ class TapSwoopServer(
      * `window.electronAPI`. The marker check is a tripwire: if it ever fires,
      * the installed shell is wrong and the renderer *will* crash on boot.
      *
-     * No Content-Security-Policy is sent: the shell inlines its bridge script
-     * and the renderer needs wasm/eval, blob workers, blob/data media and
-     * external HTTPS (Firebase) calls, so a policy strict enough to be
-     * meaningful cannot be validated without a dedicated WebView harness.
-     * Host/Origin validation above plus `nosniff`/`no-referrer` on every
-     * response are the shipped hardening; add CSP only with renderer-level
-     * verification.
+     * The shell inlines its bridge script, so the centrally sent
+     * Content-Security-Policy (see `writeHeaders` and [DEFAULT_CSP_POLICY])
+     * allows `'unsafe-inline'` scripts/styles alongside blob workers, wasm
+     * and blob/data media. The policy ships enforced by default and must be
+     * re-verified against the real Android WebView before release (flip
+     * `enforceCsp` to report-only if any directive blocks a renderer
+     * feature). Host/Origin validation above plus `nosniff`/`no-referrer`
+     * on every response remain the other hardening layers.
      */
     private fun serveShell(output: OutputStream, request: Request, file: File) {
         val html = try {
@@ -661,6 +670,23 @@ class TapSwoopServer(
         if (headers.keys.none { it.equals("X-Content-Type-Options", ignoreCase = true) }) {
             builder.append("X-Content-Type-Options: nosniff\r\n")
         }
+        // Every response carries the CSP (enforced unless constructed with
+        // enforceCsp=false, which downgrades it to report-only). The shell
+        // document is where it bites; media/asset responses ignore it, and
+        // sending it centrally means error statuses built ad hoc are covered
+        // too. A caller-supplied CSP header wins.
+        if (headers.keys.none {
+                it.equals("Content-Security-Policy", ignoreCase = true) ||
+                    it.equals("Content-Security-Policy-Report-Only", ignoreCase = true)
+            }
+        ) {
+            val headerName = if (enforceCsp) {
+                "Content-Security-Policy"
+            } else {
+                "Content-Security-Policy-Report-Only"
+            }
+            builder.append(headerName).append(": ").append(cspPolicy).append("\r\n")
+        }
         builder.append("\r\n")
         output.write(builder.toString().toByteArray(Charsets.ISO_8859_1))
     }
@@ -794,6 +820,32 @@ class TapSwoopServer(
         const val EXPORT_STREAM_PATH = "/__tapswoop/export"
         const val CACHE_NEVER = "no-store"
         const val CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
+
+        /**
+         * Active CSP for the loopback renderer origin.
+         *
+         * Deliberately compatible, not maximally strict: the shell inlines
+         * its bridge/boot scripts (`'unsafe-inline'`), PixiJS and the
+         * web-demuxer need blob workers and WASM (`worker-src blob:`,
+         * `'wasm-unsafe-eval'`), media moves through `blob:`/`data:` URLs,
+         * and fonts come from Google Fonts. `'unsafe-eval'` is retained
+         * pending live WebView verification — if Phase-4 checks on a real
+         * WebView show no eval violations, drop it (keep
+         * `'wasm-unsafe-eval'`, which is what WASM compilation needs in
+         * Chromium); if any directive blocks a renderer feature, ship
+         * report-only (`enforceCsp=false`) until the policy is fixed.
+         */
+        const val DEFAULT_CSP_POLICY =
+            "default-src 'none'; " +
+                "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:; " +
+                "worker-src 'self' blob:; " +
+                "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+                "font-src 'self' data: https://fonts.gstatic.com; " +
+                "img-src 'self' data: blob: https://*.googleusercontent.com; " +
+                "media-src 'self' blob: data:; " +
+                "connect-src 'self' blob: data: https://fonts.googleapis.com " +
+                "https://fonts.gstatic.com https://tapswoop-android.web.app; " +
+                "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
         fun logI(message: String) {
             runCatching { Log.i(TAG, message) }

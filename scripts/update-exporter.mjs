@@ -27,13 +27,13 @@ function replaceOnce(source, before, after) {
 	return source.replace(before, () => after);
 }
 
-const editorPath = bundle("EditorWindow"), exporterPath = bundle("modernVideoExporter"), editorCssPath = bundleCss("editor"), popoverPath = bundle("popover"), finalizationPath = bundle("finalizationTimeout");
+const editorPath = bundle("EditorWindow"), exporterPath = bundle("modernVideoExporter"), editorCssPath = bundleCss("editor"), popoverPath = bundle("popover"), finalizationPath = bundle("finalizationTimeout"), recorderPath = bundle("recorder");
 function bundleCss(prefix) {
 	const names = readdirSync(assets).filter(f => f.startsWith(prefix + "-") && f.endsWith(".css"));
 	assert.equal(names.length, 1, "Recheck " + prefix + " css");
 	return new URL(names[0], assets);
 }
-let editor = read(editorPath), exporter = read(exporterPath), editorCss = read(editorCssPath), popover = read(popoverPath), finalization = read(finalizationPath);
+let editor = read(editorPath), exporter = read(exporterPath), editorCss = read(editorCssPath), popover = read(popoverPath), finalization = read(finalizationPath), recorder = read(recorderPath);
 const pattern = /"KGZ1bmN0aW9u[A-Za-z0-9+/=]+"/g;
 const original = read(new URL("node_modules/web-demuxer/dist/web-demuxer.js", upstream));
 const worker = patchDemuxWorker(original).match(pattern)[0];
@@ -72,18 +72,144 @@ const cssMarkerV2 = "/* ts-export-polish-v2 */";
 if (!editorCss.includes(cssMarkerV2)) {
 	editorCss += `\n${cssMarkerV2}\n.dark .toast-region .toast,:root:not(.dark) .toast-region .toast{padding:12px 52px 12px 16px}\n.toast-region .toast__close-button{inset-inline-end:4px;top:50%;translate:0 -50%;width:44px;height:44px;border:0;border-radius:999px;background:transparent}\n.dark .toast-region .toast__close-button{color:#a3a3a3}\n:root:not(.dark) .toast-region .toast__close-button{color:#5a5a5a}\n.toast-region .toast__close-button [data-slot="close-button-icon"]{width:16px;height:16px}\n@media (hover:none){.toast-region .toast[data-frontmost="true"]:not([data-exiting="true"]) .toast__close-button,.toast-region .toast[data-expanded="true"]:not([data-exiting="true"]) .toast__close-button{opacity:1;pointer-events:auto}}\n[data-home-open] .skeleton,[data-home-open] .skeleton::before,[data-home-open] .skeleton::after,body:has([data-tapswoop-onboarding]) .cut-editor .skeleton,body:has([data-tapswoop-onboarding]) .cut-editor .skeleton::before,body:has([data-tapswoop-onboarding]) .cut-editor .skeleton::after{animation:none !important}\n`;
 }
-// Cap Android HD/FHD short edges at 720/1080 so 1:1 is 1080x1080 / 720x720 and 4:5 HD is 720x900.
+const cssMarkerV3 = "/* ts-export-polish-v3 */";
+if (!editorCss.includes(cssMarkerV3)) {
+	editorCss += `\n${cssMarkerV3}\n.cut-project-row{content-visibility:auto;contain-intrinsic-size:auto 74px}\n`;
+}
+
+// Wave A1: shared preview decode priority helper (idempotent bootstrap).
+const decodePrioMarker = "globalThis.__tsDecodePrio=";
+if (!editor.includes(decodePrioMarker)) {
+	editor = `${decodePrioMarker}(()=>{let primed=!1,playing=!1;const subs=new Set,notify=()=>{for(const fn of [...subs])try{fn({primed,playing})}catch{}},idle=()=>new Promise(r=>{"function"==typeof requestIdleCallback?requestIdleCallback(()=>r(),{timeout:100}):setTimeout(r,0)});return{setPrimed(v){v=Boolean(v);primed!==v&&(primed=v,notify())},setPlaying(v){v=Boolean(v);playing!==v&&(playing=v,notify())},isPrimed:()=>primed,isPlaying:()=>playing,subscribe:fn=>(subs.add(fn),()=>subs.delete(fn)),wait(sig){if(sig?.aborted)return Promise.resolve();const ready=()=>primed&&!playing;if(ready())return idle();return new Promise(res=>{let done=!1;const fin=()=>{done||(done=!0,unsub(),sig?.removeEventListener("abort",fin),res())},unsub=this.subscribe(()=>{ready()&&idle().then(fin)});sig?.addEventListener("abort",fin,{once:!0})})}}})();\n` + editor;
+}
+// PresentedFrameTracker.reset(): clear stale snapshot without detaching rVFC.
+assert(editor.includes("IX={mediaTimeSec:null,frameCount:null,receivedAtMs:null}") || editor.includes("reset(){this.snapshot={...IX}}"), "Recheck PresentedFrameTracker IX snapshot constant");
+editor = replaceOnce(
+	editor,
+	"attach(e){if(this.detach(),this.attachedVideo=e,",
+	"reset(){this.snapshot={...IX}}attach(e){if(this.detach(),this.attachedVideo=e,",
+);
+// Truthful clipPlayback.play() while seeking + seeked listener + pendingPlay queue.
+editor = replaceOnce(
+	editor,
+	'let m=0;const p=()=>Ir(t(),0),f=()=>{d&&!e.seeking&&(o=e.ended?d.endMs:Math.min(d.endMs,Math.max(d.startMs,d.startMs+(1e3*e.currentTime-Er(d))/d.speed)))},g=()=>{m++,s=!1,null!==l&&cancelAnimationFrame(l),l=null,e.pause(),a(!1)},b=()=>{const t=++m;e.play().catch(e=>{s&&t===m&&(g(),r(e))})},x=(a=!1,l=!1)=>{const c=t();if(s&&!EX(o,c)){const e=Ar(c).find(e=>e.startMs>o);e&&(o=e.startMs)}const p=EX(o,c),f=h(p),x=f!==u,y=p?Er(p)+(o-p.startMs)*p.speed:null;if(p&&null!==y){Qi(e);try{e.playbackRate=p.speed}catch(v){return g(),void r(v)}if(a||x){const t=o>=p.endMs-1e-7?Math.max(Er(p),y-.001):y,n=Math.max(0,Math.min(Number.isFinite(e.duration)?Math.max(0,e.duration-1e-6):1/0,t/1e3));Math.abs(e.currentTime-n)>1e-8&&(i?.(s&&!a?"cut":"seek"),s&&(m++,e.pause()),e.currentTime=n)}s&&(l||a||x)&&!e.seeking&&b()}else m++,e.pause();d=p?{...p}:null,u=f,n(o/1e3,null===y?null:y/1e3)},y=t=>{l=null,s&&(d?f():o+=t-c,o=Math.min(p(),o),c=t,x(),s&&(o>=p()?g():(d&&!e.seeking&&e.paused&&b(),l=requestAnimationFrame(y))))};return{get isPlaying(){return s},play:async()=>{if(s||0===t().length)return;o<p()&&f();const e=o>=p();e&&(o=0),s=!0,a(!0),c=performance.now(),x(e,!0),s&&(l=requestAnimationFrame(y))},pause:g,seek:e=>{o=Math.max(0,Math.min(p(),1e3*e)),c=performance.now(),x(!0)},refresh:()=>{s&&f(),o=Math.min(o,p());const e=EX(o,t());if(h(e)===u)return d=e?{...e}:null,void(s&&x());x(!0)},dispose:g}}',
+	'let m=0,pp=!1,pr=null,pw=[];const resW=()=>{const q=pw;pw=[],q.forEach(f=>f())},clrP=()=>{pp=!1,pr=null,resW()},p=()=>Ir(t(),0),f=()=>{d&&!e.seeking&&(o=e.ended?d.endMs:Math.min(d.endMs,Math.max(d.startMs,d.startMs+(1e3*e.currentTime-Er(d))/d.speed)))},g=()=>{clrP(),m++,s=!1,null!==l&&cancelAnimationFrame(l),l=null,e.pause(),a(!1)},b=()=>{const t=++m;e.play().catch(e=>{s&&t===m&&(g(),r(e))})},x=(a=!1,l=!1)=>{const c=t();if(s&&!EX(o,c)){const e=Ar(c).find(e=>e.startMs>o);e&&(o=e.startMs)}const p=EX(o,c),f=h(p),x=f!==u,y=p?Er(p)+(o-p.startMs)*p.speed:null;if(p&&null!==y){Qi(e);try{e.playbackRate=p.speed}catch(v){return g(),void r(v)}if(a||x){const t=o>=p.endMs-1e-7?Math.max(Er(p),y-.001):y,n=Math.max(0,Math.min(Number.isFinite(e.duration)?Math.max(0,e.duration-1e-6):1/0,t/1e3));Math.abs(e.currentTime-n)>1e-8&&(i?.(s&&!a?"cut":"seek"),s&&(m++,e.pause()),e.currentTime=n)}s&&(l||a||x)&&!e.seeking&&b()}else m++,e.pause();d=p?{...p}:null,u=f,n(o/1e3,null===y?null:y/1e3)},y=t=>{l=null,s&&(d?f():o+=t-c,o=Math.min(p(),o),c=t,x(),s&&(o>=p()?g():(d&&!e.seeking&&e.paused&&"function"!=typeof e.addEventListener&&b(),l=requestAnimationFrame(y))))},st=()=>{const canStart=!s&&t().length>0;if(!canStart)return void clrP();s=!0,a(!0),c=performance.now(),x(Boolean(pr),!0),s&&(l=requestAnimationFrame(y)),clrP()},onSk=()=>{e.seeking||(pp?st():s&&d&&e.paused&&b())};return"function"==typeof e.addEventListener&&e.addEventListener("seeked",onSk),{get isPlaying(){return s},get isPendingPlay(){return pp},play:()=>{if(s||0===t().length)return Promise.resolve();if(o<p()&&f(),e.seeking)return pp||(pp=!0,pr=o>=p(),pr&&(o=0)),new Promise(r=>pw.push(r));const r=o>=p();return r&&(o=0),s=!0,a(!0),c=performance.now(),x(r,!0),s&&(l=requestAnimationFrame(y)),Promise.resolve()},pause:g,seek:e=>{clrP(),o=Math.max(0,Math.min(p(),1e3*e)),c=performance.now(),x(!0)},refresh:()=>{s&&f(),o=Math.min(o,p());const e=EX(o,t());if(h(e)===u)return d=e?{...e}:null,void(s&&x());x(!0)},dispose:()=>{"function"==typeof e.removeEventListener&&e.removeEventListener("seeked",onSk),g()}}}',
+);
+// Replace 60ms ensureInitialFrame timer with primePreview() + tracker.reset() + previewDecodePriority.
+editor = replaceOnce(
+	editor,
+	'onPlaying:e=>{!e&&P.current&&Y!==M.current&&K(M.current),P.current=e,V.current.onPlayStateChange(e)},onError:e=>j.current(e instanceof Error?e.message:String(e))});E.current=U,U.seek(M.current),X(),I&&U.play().catch(e=>j.current(String(e)));const J=()=>{e.seeking||(X(),Z.current=!1,O&&P.current||(o.current=!0),O=!1,n())},$=()=>{Z.current=!0,O||(o.current=!0)},Q=()=>{X(),n()};let q=0;const ee=(t=0)=>{e.paused&&(e.readyState<HTMLMediaElement.HAVE_CURRENT_DATA||(e.seeking?t<12&&(q=window.setTimeout(()=>ee(t+1),120)):0===e.currentTime&&(e.currentTime=.001)))},te=()=>{e.seeking||e.paused&&e.readyState>=HTMLMediaElement.HAVE_CURRENT_DATA&&0===e.currentTime?ee():(X(),n())};return e.addEventListener("seeked",J),e.addEventListener("seeking",$),e.addEventListener("play",Q),e.addEventListener("pause",Q),e.addEventListener("loadeddata",te),e.addEventListener("canplay",te),q=window.setTimeout(()=>ee(),60),()=>{_(),L.current.detach(),window.clearTimeout(q),F.current===X&&(F.current=null),e.removeEventListener("seeked",J),e.removeEventListener("seeking",$),e.removeEventListener("play",Q),e.removeEventListener("pause",Q),e.removeEventListener("loadeddata",te),e.removeEventListener("canplay",te),U.dispose(),E.current=null',
+	'onPlaying:e=>{globalThis.__tsDecodePrio?.setPlaying(e),!e&&P.current&&Y!==M.current&&K(M.current),P.current=e,V.current.onPlayStateChange(e)},onError:e=>j.current(e instanceof Error?e.message:String(e))});E.current=U,globalThis.__tsDecodePrio?.setPrimed(!1),U.seek(M.current),X();let pm=!1,pd=!1,pt=0,ps=null;const mp=()=>{pm=!0,globalThis.__tsDecodePrio?.setPrimed(!0)},wSk=()=>new Promise(r=>{if(!e.seeking)return r();let d=!1;const f=()=>{d||(d=!0,clearTimeout(tm),e.removeEventListener("seeked",f),r())},tm=window.setTimeout(f,600);e.addEventListener("seeked",f,{once:!0})}),pr=()=>ps||(ps=(async()=>{for(let a=0;a<2&&!pd;a++){if(!e.paused||e.readyState<HTMLMediaElement.HAVE_CURRENT_DATA){e.readyState>=HTMLMediaElement.HAVE_CURRENT_DATA&&!e.seeking&&(X(),mp());return}if(e.seeking)await wSk();else if(0===e.currentTime){const t=Number.isFinite(e.duration)&&e.duration>0?Math.min(.001,Math.max(0,e.duration-1e-6)):.001;e.currentTime=t,await wSk()}if(!pd&&!e.seeking&&e.readyState>=HTMLMediaElement.HAVE_CURRENT_DATA){X(),mp(),n();return}}!pd&&!e.seeking&&e.readyState>=HTMLMediaElement.HAVE_CURRENT_DATA&&(X(),mp(),n())})().finally(()=>{ps=null}));pr(),I&&U.play().catch(e=>j.current(String(e)));const J=()=>{e.seeking||(L.current.reset(),X(),Z.current=!1,O&&P.current||(o.current=!0),O=!1,!pm&&e.readyState>=HTMLMediaElement.HAVE_CURRENT_DATA&&mp(),n())},$=()=>{L.current.reset(),Z.current=!0,O||(o.current=!0)},Q=()=>{X(),n()},te=()=>{e.seeking||e.paused&&e.readyState>=HTMLMediaElement.HAVE_CURRENT_DATA&&0===e.currentTime&&!pm?pr():(X(),!pm&&!e.seeking&&e.readyState>=HTMLMediaElement.HAVE_CURRENT_DATA&&mp(),n())};return e.addEventListener("seeked",J),e.addEventListener("seeking",$),e.addEventListener("play",Q),e.addEventListener("pause",Q),e.addEventListener("loadeddata",te),e.addEventListener("canplay",te),pt=window.setTimeout(()=>{pm||pr()},60),()=>{pd=!0,globalThis.__tsDecodePrio?.setPrimed(!1),globalThis.__tsDecodePrio?.setPlaying(!1),_(),L.current.detach(),window.clearTimeout(pt),F.current===X&&(F.current=null),e.removeEventListener("seeked",J),e.removeEventListener("seeking",$),e.removeEventListener("play",Q),e.removeEventListener("pause",Q),e.removeEventListener("loadeddata",te),e.removeEventListener("canplay",te),U.dispose(),E.current=null',
+);
+// Defer filmstrip extraction behind preview prime & yield if playback starts.
+editor = replaceOnce(
+	editor,
+	'function Mq(e,t,n){const a=wq.then(async()=>{if(n.aborted)return[];const a=t.map(t=>`${e}:${Math.round(t)}`);',
+	'function Mq(e,t,n){const a=wq.then(async()=>{if(n.aborted)return[];await globalThis.__tsDecodePrio?.wait(n);if(n.aborted)return[];const a=t.map(t=>`${e}:${Math.round(t)}`);',
+);
+editor = replaceOnce(
+	editor,
+	'for(let r=0;r<t.length;r++){if(n.aborted)return[];const e=Sq.get(a[r]);',
+	'for(let r=0;r<t.length;r++){if(n.aborted)return[];if(globalThis.__tsDecodePrio&&(globalThis.__tsDecodePrio.isPlaying()||!globalThis.__tsDecodePrio.isPrimed()))return[];const e=Sq.get(a[r]);',
+);
+editor = replaceOnce(
+	editor,
+	'const s=a=>{o.length&&!e.signal.aborted&&Mq(t,o,e.signal).then(t=>{e.signal.aborted||(u(t),m(!1))}).catch(()=>{e.signal.aborted||(0===a&&r?n=window.setTimeout(()=>s(1),800):m(!1))})};return s(0),()=>{e.abort(),window.clearTimeout(n)}',
+	'let ds=!1,unsub=null;const s=a=>{!o.length||e.signal.aborted||ds||Mq(t,o,e.signal).then(t=>{e.signal.aborted||(0===t.length?unsub=unsub??globalThis.__tsDecodePrio?.subscribe(st=>{st.primed&&!st.playing&&!e.signal.aborted&&(unsub?.(),unsub=null,s(0))}):(u(t),m(!1)))}).catch(()=>{e.signal.aborted||(0===a&&r?n=window.setTimeout(()=>s(1),800):m(!1))})};return s(0),()=>{ds=!0,unsub?.(),e.abort(),window.clearTimeout(n)}',
+);
+// Defer audio waveform peak decodeAudioData behind preview prime.
+editor = replaceOnce(
+	editor,
+	'return(async()=>{const n=async e=>{const t=pF(await UI(e),u);return t0.generate(t,d,u)};try{const a=await n(t);',
+	'const ac=new AbortController;return(async()=>{const n=async e=>{await globalThis.__tsDecodePrio?.wait(ac.signal);if(ac.signal.aborted)throw new Error("cancelled");const t=pF(await UI(e),u);return t0.generate(t,d,u)};try{const a=await n(t);',
+);
+editor = replaceOnce(
+	editor,
+	'e||s.current!==t||o(!1)})(),()=>{e=!0}},[t,l,c,d,u]),{peaks:a,loading:i}}',
+	'e||s.current!==t||o(!1)})(),()=>{e=!0,ac.abort()}},[t,l,c,d,u]),{peaks:a,loading:i}}',
+);
+// Dedupe webcam-only late recorder session echoes (only bump on audio-key changes).
+editor = replaceOnce(
+	editor,
+	'a.setSourceAudioFallbackRefreshKey(e=>e+1)})},[s,n.setWebcam,a.setSourceAudioFallbackRefreshKey])',
+	'const fp=JSON.stringify([t,Object.entries(e).filter(([k])=>/audio|mic|sound/i.test(k)).sort(([x],[y])=>x.localeCompare(y))]),mp=globalThis.__tsAudioSessionFp??(globalThis.__tsAudioSessionFp=new Map);mp.get(t)!==fp&&(mp.set(t,fp),a.setSourceAudioFallbackRefreshKey(e=>e+1))})},[s,n.setWebcam,a.setSourceAudioFallbackRefreshKey])',
+);
+// Sparse 30 s + visibilitychange Ticker.system & RenderableGC pump (keeps autoStart=false).
+editor = replaceOnce(
+	editor,
+	'function pI(e){if(!dI.has(e))if(dI.add(e),"initialized"===sI.get(e))',
+	'const tsGcPumps=new WeakMap;function tsStopGcPump(e){const s=tsGcPumps.get(e);s&&(tsGcPumps.delete(e),s())}function tsStartGcPump(e){if(tsGcPumps.has(e))return;let busy=!1;const run=gc=>{if(busy||dI.has(e)||lI.has(e)||"initialized"!==sI.get(e))return;busy=!0;try{NC.system.update(performance.now());if(gc){const r=e.renderer;r?.renderableGC?.run&&(e.stage?.renderGroup&&r.runners?.prerender?.emit?.(r),r.renderableGC.run())}}catch{}finally{busy=!1}},iv=window.setInterval(()=>run(!0),3e4),vis=()=>{document.hidden&&run(!0)};document.addEventListener("visibilitychange",vis),tsGcPumps.set(e,()=>{window.clearInterval(iv),document.removeEventListener("visibilitychange",vis)})}function pI(e){if(tsStopGcPump(e),!dI.has(e))if(dI.add(e),"initialized"===sI.get(e))',
+);
+editor = replaceOnce(
+	editor,
+	'return await gI(n,{width:Math.max(1,e.clientWidth),height:Math.max(1,e.clientHeight),backgroundAlpha:0,antialias:!t,failIfMajorPerformanceCaveat:!1,resolution:t?Math.min(window.devicePixelRatio||1,2):window.devicePixelRatio||1,autoDensity:!0,preference:r,autoStart:!1,sharedTicker:!1},8e3,r),n}',
+	'return await gI(n,{width:Math.max(1,e.clientWidth),height:Math.max(1,e.clientHeight),backgroundAlpha:0,antialias:!t,failIfMajorPerformanceCaveat:!1,resolution:t?Math.min(window.devicePixelRatio||1,2):window.devicePixelRatio||1,autoDensity:!0,preference:r,autoStart:!1,sharedTicker:!1},8e3,r),t&&tsStartGcPump(n),n}',
+);
+// Gate offscreen ProjectThumbnail Skeleton on visible (`u`).
+editor = replaceOnce(
+	editor,
+	'children:[(t&&s!==p&&!f||I&&!R&&j!==g&&(a||o))&&n.jsx(Ot,{className:"absolute inset-0 rounded-xl"}),',
+	'children:[u&&(t&&s!==p&&!f||I&&!R&&j!==g&&(a||o))&&n.jsx(Ot,{className:"absolute inset-0 rounded-xl"}),',
+);
+// Gate offscreen RecordingThumbnail animate-pulse on inView.
+editor = replaceOnce(
+	editor,
+	'[o,s]=e.useState(null),[l,c]=e.useState(null),d=o?.key===i?o.url:jz(i),u=l===i;return e.useEffect(()=>{if(d||u)return;let e=!0;const n=new IntersectionObserver(a=>{a.some(e=>e.isIntersecting)&&(n.disconnect(),',
+	'[o,s]=e.useState(null),[l,c]=e.useState(null),[iv,siv]=e.useState(!1),d=o?.key===i?o.url:jz(i),u=l===i;return e.useEffect(()=>{if(siv(!1),d||u)return;let e=!0;const n=new IntersectionObserver(a=>{a.some(e=>e.isIntersecting)&&(siv(!0),n.disconnect(),',
+);
+editor = replaceOnce(
+	editor,
+	'n.jsx("span",{className:"size-full animate-pulse bg-default","aria-label":a("loadingPreviewImage","Loading preview image")})',
+	'n.jsx("span",{className:iv?"size-full animate-pulse bg-default":"size-full bg-default","aria-label":a("loadingPreviewImage","Loading preview image")})',
+);
+// RecorderSetup polite aria-live announcements for expand/collapse & recording states.
+recorder = replaceOnce(
+	recorder,
+	'e.jsx("div",{ref:Y,className:"recorder-stage","data-phase":c,"data-sileo-viewport":!0,"data-position":"top-center","data-theme":"light",onPointerDownCapture:Q,onKeyDownCapture:Q,children:"recording"===c?e.jsx(L,',
+	'e.jsxs("div",{ref:Y,className:"recorder-stage","data-phase":c,"data-sileo-viewport":!0,"data-position":"top-center","data-theme":"light",onPointerDownCapture:Q,onKeyDownCapture:Q,children:[e.jsx("span",{"aria-live":"polite",style:{position:"absolute",width:1,height:1,padding:0,margin:-1,overflow:"hidden",clip:"rect(0,0,0,0)",whiteSpace:"nowrap",border:0},children:"recording"===c?m?"Recording paused.":"Recording active.":"starting"===c?"Starting recording.":"closing"===c?"Closing recorder.":r?"Recorder options expanded.":"Recorder options collapsed."}),"recording"===c?e.jsx(L,',
+);
+recorder = replaceOnce(
+	recorder,
+	'children:"Cancel"})]})]})})})}class F extends',
+	'children:"Cancel"})]})]})})]})}' + 'class F extends',
+);
+// Round aspect-derived dimensions to nearest even (4:5 on 870x1920 -> 1080x1350 / 720x900)
+// and cap Android HD/FHD short edges at 720/1080.
+const oldPopover = 'const s={hd:1280,medium:1920,good:2560,high:3840}[o],a=s/Math.max(n,i);return{width:n>=i?s:pt(n*a),height:i>=n?s:pt(i*a)}';
+const prevPopover = 'const s={hd:1280,medium:1920,good:2560,high:3840}[o],c={hd:720,medium:1080}[o];if(void 0!==c&&c/Math.min(n,i)<s/Math.max(n,i))return n>=i?{width:Math.min(s,pt(c*n/i)),height:c}:{width:c,height:Math.min(s,pt(c*i/n))};const a=s/Math.max(n,i);return{width:n>=i?s:pt(n*a),height:i>=n?s:pt(i*a)}';
+const v3Popover = 'const s={hd:1280,medium:1920,good:2560,high:3840}[o],c={hd:720,medium:1080}[o];if(void 0!==c&&c/Math.min(n,i)<s/Math.max(n,i))return n>=i?{width:Math.min(s,tsRoundEven(c*n/i)),height:c}:{width:c,height:Math.min(s,tsRoundEven(c*i/n))};const a=s/Math.max(n,i);return{width:n>=i?s:tsRoundEven(n*a),height:i>=n?s:tsRoundEven(i*a)}';
 popover = replaceOnce(
 	popover,
-	'const s={hd:1280,medium:1920,good:2560,high:3840}[o],a=s/Math.max(n,i);return{width:n>=i?s:pt(n*a),height:i>=n?s:pt(i*a)}',
-	'const s={hd:1280,medium:1920,good:2560,high:3840}[o],c={hd:720,medium:1080}[o];if(void 0!==c&&c/Math.min(n,i)<s/Math.max(n,i))return n>=i?{width:Math.min(s,pt(c*n/i)),height:c}:{width:c,height:Math.min(s,pt(c*i/n))};const a=s/Math.max(n,i);return{width:n>=i?s:pt(n*a),height:i>=n?s:pt(i*a)}',
+	'function pt(e){return Math.max(2,2*Math.floor(e/2))}',
+	'function pt(e){return Math.max(2,2*Math.floor(e/2))}function tsRoundEven(e){return Math.max(2,2*Math.round(e/2))}',
 );
-// Add clip-timeline audio-only AAC MP4 helper for trimmed SurfacePlan v2 exports.
-finalization = replaceOnce(
-	finalization,
-	'return this.renderToWavBlobChunked(h)}}const L=',
-	'return this.renderToWavBlobChunked(h)}async renderClipTimelineAudioToMuxer(e,t,r,n,o){const a=await this.prepareOfflineRender(e,[],[],[],[],void 0,n,t,o);if(this.cancelled)throw new Error("Export cancelled");await this.renderAndEncodeChunked(a,r)}}class AudioOnlyStreamMuxer{output=null;audioSource=null;wroteAudio=!1;streamSink=null;async initialize(){const e=await window.electronAPI.openExportStream({extension:"mp4"});if(!e.success||!e.streamId||!e.tempPath)throw new Error(e.error||"Failed to open audio export stream");this.streamSink={streamId:e.streamId,tempPath:e.tempPath};const t=e.streamId,r=new WritableStream({async write(e){if("write"!==e.type)return;const r=await window.electronAPI.writeExportStreamChunk(t,e.position,e.data);if(!r.success)throw new Error(r.error||"Failed to write audio export chunk")}});this.output=new P({format:new x({fastStart:!1}),target:new E(r,{chunked:!0,chunkSize:2097152})}),this.audioSource=new T("aac"),this.output.addAudioTrack(this.audioSource),await this.output.start()}async addAudioChunk(e,t){if(!this.audioSource)throw new Error("Audio muxer not initialized");await this.audioSource.add(v.fromEncodedChunk(e),t),this.wroteAudio=!0}async finalize(){if(!this.output)throw new Error("Audio muxer not initialized");if(!this.wroteAudio)throw new Error("No audio was encoded for the trimmed timeline.");await this.output.finalize();const e=this.streamSink;if(!e)throw new Error("Audio stream closed before finalization");this.streamSink=null;return(await Y(e.streamId)).tempPath}async abortStream(){if(this.streamSink)try{await Y(this.streamSink.streamId,{abort:!0})}catch{}finally{this.streamSink=null}}destroy(){this.output=null,this.audioSource=null,this.streamSink&&this.abortStream()}}const L=',
+popover = replaceOnce(
+	popover,
+	'if(r/n>i){const e=n,t=pt(e*i);return{width:Math.min(t,r),height:e}}const s=r,a=pt(s/i);return{width:s,height:Math.min(a,n)}}',
+	'if(r/n>i){const e=n,t=tsRoundEven(e*i);return{width:Math.min(t,r),height:e}}const s=r,a=tsRoundEven(s/i);return{width:s,height:Math.min(a,n)}}',
 );
+if (popover.includes(v3Popover)) {
+	// Already synced.
+} else if (popover.includes(prevPopover)) {
+	popover = replaceOnce(popover, prevPopover, v3Popover);
+} else {
+	popover = replaceOnce(popover, oldPopover, v3Popover);
+}
+// Add/upgrade clip-timeline audio-only AAC MP4 helper for SurfacePlan v2/v3 exports.
+const oldFinalizationHelper = 'return this.renderToWavBlobChunked(h)}async renderClipTimelineAudioToMuxer(e,t,r,n,o){const a=await this.prepareOfflineRender(e,[],[],[],[],void 0,n,t,o);if(this.cancelled)throw new Error("Export cancelled");await this.renderAndEncodeChunked(a,r)}}class AudioOnlyStreamMuxer{';
+const v3FinalizationHelper = 'return this.renderToWavBlobChunked(h)}async renderClipTimelineAudioToMuxer(e,t,r,n,o,s){const fb=s?.sourceAudioFallbackPaths?s.sourceAudioFallbackPaths.filter(p=>"string"==typeof p&&p.trim().length>0):[],a=await this.prepareOfflineRender(e,s?.trimRegions??[],s?.speedRegions??[],s?.audioRegions??[],fb,s?.sourceAudioFallbackStartDelayMsByPath,n,t,o);if(this.cancelled)throw new Error("Export cancelled");await this.renderAndEncodeChunked(a,r)}}class AudioOnlyStreamMuxer{';
+const baseFinalizationHelper = 'return this.renderToWavBlobChunked(h)}}const L=';
+if (finalization.includes(v3FinalizationHelper)) {
+	// Already synced.
+} else if (finalization.includes(oldFinalizationHelper)) {
+	finalization = replaceOnce(finalization, oldFinalizationHelper, v3FinalizationHelper);
+} else {
+	finalization = replaceOnce(
+		finalization,
+		baseFinalizationHelper,
+		v3FinalizationHelper + 'output=null;audioSource=null;wroteAudio=!1;streamSink=null;async initialize(){const e=await window.electronAPI.openExportStream({extension:"mp4"});if(!e.success||!e.streamId||!e.tempPath)throw new Error(e.error||"Failed to open audio export stream");this.streamSink={streamId:e.streamId,tempPath:e.tempPath};const t=e.streamId,r=new WritableStream({async write(e){if("write"!==e.type)return;const r=await window.electronAPI.writeExportStreamChunk(t,e.position,e.data);if(!r.success)throw new Error(r.error||"Failed to write audio export chunk")}});this.output=new P({format:new x({fastStart:!1}),target:new E(r,{chunked:!0,chunkSize:2097152})}),this.audioSource=new T("aac"),this.output.addAudioTrack(this.audioSource),await this.output.start()}async addAudioChunk(e,t){if(!this.audioSource)throw new Error("Audio muxer not initialized");await this.audioSource.add(v.fromEncodedChunk(e),t),this.wroteAudio=!0}async finalize(){if(!this.output)throw new Error("Audio muxer not initialized");if(!this.wroteAudio)throw new Error("No audio was encoded for the trimmed timeline.");await this.output.finalize();const e=this.streamSink;if(!e)throw new Error("Audio stream closed before finalization");this.streamSink=null;return(await Y(e.streamId)).tempPath}async abortStream(){if(this.streamSink)try{await Y(this.streamSink.streamId,{abort:!0})}catch{}finally{this.streamSink=null}}destroy(){this.output=null,this.audioSource=null,this.streamSink&&this.abortStream()}}const L=',
+	);
+}
 finalization = replaceOnce(
 	finalization,
 	'export{$ as A,L as E,K as I,_ as V,G as a,q as b,H as c,z as d,Z as e,V as n,F as r,ee as w};',
@@ -123,21 +249,24 @@ const patchedAt = 'const t="none"!==g.audioMode;if(!f){const result=await trySur
 const oldDeferredAt = 'const t="none"!==g.audioMode;if(!f){const result=await trySurfaceExport(e,h,b,t,C,surfaceRadius,ci);if(result)return{kind:"complete",result}}if(deferAndroidEncoder)await t.initializeEncoder();if(e.browser.muxer=new Re(';
 const deferredAt = 'const t="none"!==g.audioMode;if(!f){const result=await trySurfaceExport(e,h,b,t,C,surfaceRadius,ci);if(result)return{kind:"complete",result}}if(deferAndroidEncoder)await surfaceExportHooks.initializeEncoder();if(e.browser.muxer=new Re(';
 const v2DeferredAt = 'const t="none"!==g.audioMode;if(!f){const result=await trySurfaceExport(e,h,b,t,C,surfaceRadius,ci,async()=>{const am=new tsAudioOnlyMuxer,ap=new Se(h.embeddedAudioDelaySec);e.browser.audioProcessor=ap;let ok=!1;try{await am.initialize(),await ap.renderClipTimelineAudioToMuxer(e.config.videoUrl,e.config.clipRegions??[],am,e.config.sourceAudioTrackSettings,e.config.sourceAudioTrackSettingsByClip);const p=await am.finalize();return ok=!0,p}finally{e.browser.audioProcessor===ap&&(e.browser.audioProcessor=null),ok||await am.abortStream(),am.destroy()}});if(result)return{kind:"complete",result}}if(deferAndroidEncoder)await surfaceExportHooks.initializeEncoder();if(e.browser.muxer=new Re(';
-if (exporter.includes(v2DeferredAt)) {
+const v3DeferredAt = 'const t="none"!==g.audioMode;if(!f){const result=await trySurfaceExport(e,h,b,t,C,surfaceRadius,ci,async()=>{const am=new tsAudioOnlyMuxer,ap=new Se(h.embeddedAudioDelaySec);e.browser.audioProcessor=ap;let ok=!1;try{await am.initialize(),await ap.renderClipTimelineAudioToMuxer(e.config.videoUrl,e.config.clipRegions,am,e.config.sourceAudioTrackSettings,e.config.sourceAudioTrackSettingsByClip,{trimRegions:e.config.trimRegions,speedRegions:e.config.speedRegions,audioRegions:e.config.audioRegions,sourceAudioFallbackPaths:e.config.sourceAudioFallbackPaths,sourceAudioFallbackStartDelayMsByPath:e.config.sourceAudioFallbackStartDelayMsByPath});const p=await am.finalize();return ok=!0,p}finally{e.browser.audioProcessor===ap&&(e.browser.audioProcessor=null),ok||await am.abortStream(),am.destroy()}});if(result)return{kind:"complete",result}}if(deferAndroidEncoder)await surfaceExportHooks.initializeEncoder();if(e.browser.muxer=new Re(';
+if (exporter.includes(v3DeferredAt)) {
 	// Already synced.
+} else if (exporter.includes(v2DeferredAt)) {
+	exporter = replaceOnce(exporter, v2DeferredAt, v3DeferredAt);
 } else if (exporter.includes(deferredAt)) {
-	exporter = replaceOnce(exporter, deferredAt, v2DeferredAt);
+	exporter = replaceOnce(exporter, deferredAt, v3DeferredAt);
 } else if (exporter.includes(oldDeferredAt)) {
-	exporter = replaceOnce(exporter, oldDeferredAt, v2DeferredAt);
-} else if (exporter.includes(at)) exporter = replaceOnce(exporter, at, v2DeferredAt);
-else exporter = replaceOnce(exporter, patchedAt, v2DeferredAt);
+	exporter = replaceOnce(exporter, oldDeferredAt, v3DeferredAt);
+} else if (exporter.includes(at)) exporter = replaceOnce(exporter, at, v3DeferredAt);
+else exporter = replaceOnce(exporter, patchedAt, v3DeferredAt);
 
 const compiled = buildSync({
 	entryPoints: [fileURLToPath(new URL("src/lib/exporter/androidSurfaceExport.ts", upstream))],
 	write: false, bundle: true, format: "esm", minify: true, target: "chrome130", metafile: true,
 });
 assert.equal(Object.keys(compiled.metafile.inputs).length, 1, "Unexpected runtime dependency");
-for (const [path, code] of [[editorPath, editor], [editorCssPath, editorCss], [popoverPath, popover], [finalizationPath, finalization], [exporterPath, exporter],
+for (const [path, code] of [[editorPath, editor], [editorCssPath, editorCss], [popoverPath, popover], [finalizationPath, finalization], [exporterPath, exporter], [recorderPath, recorder],
 	[new URL("androidSurfaceExport.js", assets), compiled.outputFiles[0].text]]) {
 	if (check) assert(read(path) === code, "Stale exporter " + path);
 	else writeFileSync(path, code);

@@ -20,49 +20,105 @@ import kotlin.concurrent.withLock
  * Owns the export EGL/GLES3 context, the recordable RGBA8888 encoder window
  * surface, and the decoder SurfaceTexture (external OES texture).
  *
- * The owning thread must be the only thread calling [latchFrame], [present],
- * and [close]. The context stays current on that thread until [close].
- * [encoderSurface] is borrowed for the EGL window surface and is never
- * released here.
+ * The owning thread must be the only thread calling [latchFrame],
+ * [latchWebcamFrame], [present], and [close]. The context stays current on
+ * that thread until [close]. [encoderSurface] is borrowed for the EGL window
+ * surface and is never released here.
+ *
+ * With [enableWebcam] an optional secondary OES slot is created for the
+ * webcam decoder, backed by its own SurfaceTexture, callback thread, frame
+ * counter and transform matrix. Both slots share one lock/condition so
+ * [signalCancel] wakes a waiter on either slot. With `enableWebcam = false`
+ * (the default) no second thread, texture or surface exists and the
+ * `webcam*` accessors are null/0 — zero behaviour change.
  */
 internal class ExportEgl(
     encoderSurface: Surface,
     width: Int,
     height: Int,
+    enableWebcam: Boolean = false,
 ) : AutoCloseable {
     val decoderSurface: Surface
     val videoTexture: Int
-    val transform: FloatArray = FloatArray(16).also {
-        it[0] = 1f
-        it[5] = 1f
-        it[10] = 1f
-        it[15] = 1f
-    }
+
+    /** Primary slot transform (column-major), updated by [latchFrame]. */
+    val transform: FloatArray get() = checkNotNull(primarySlot) { "ExportEgl is closed" }.transform
+
+    /** Webcam decoder surface, or null when the webcam slot is disabled. */
+    val webcamSurface: Surface? get() = webcamSlot?.surfaceRef
+
+    /** Webcam slot OES texture id, or 0 when the webcam slot is disabled. */
+    val webcamTexture: Int get() = webcamSlot?.textureId ?: 0
+
+    /**
+     * Webcam slot transform (column-major), updated by [latchWebcamFrame],
+     * or null when the webcam slot is disabled. The same array instance is
+     * returned across calls; its contents change on each latch.
+     */
+    val webcamTransform: FloatArray? get() = webcamSlot?.transform
 
     private val ownerThread = Thread.currentThread()
     private val lock = ReentrantLock()
     private val frameSignal = lock.newCondition()
-    private var availableFrames = 0L
     private var closed = false
+
+    /**
+     * One decoder OES slot: texture + SurfaceTexture + Surface + callback
+     * thread + frame counter + transform. [availableFrames] is guarded by
+     * the outer [lock]/[frameSignal] so [ExportEgl.signalCancel] wakes both
+     * slots. The slot's [transform] array identity is stable for the slot's
+     * lifetime; [latchSlot] rewrites its contents in place.
+     */
+    private inner class OesSlot(val name: String) {
+        var textureId = 0
+        var surfaceTexture: SurfaceTexture? = null
+        var surfaceRef: Surface? = null
+        var callbackThread: HandlerThread? = null
+        var availableFrames = 0L
+        val transform: FloatArray = FloatArray(16).also {
+            it[0] = 1f
+            it[5] = 1f
+            it[10] = 1f
+            it[15] = 1f
+        }
+
+        private val frameListener = SurfaceTexture.OnFrameAvailableListener {
+            lock.withLock {
+                if (!closed) {
+                    availableFrames++
+                    frameSignal.signalAll()
+                }
+            }
+        }
+
+        /**
+         * Creates texture/SurfaceTexture/Surface/callback thread. Must run
+         * with the EGL context current. A null buffer size skips
+         * `setDefaultBufferSize` (the webcam decoder dictates its size).
+         */
+        fun create(bufferWidth: Int?, bufferHeight: Int?, threadName: String) {
+            textureId = createVideoTexture()
+            val st = SurfaceTexture(textureId)
+            surfaceTexture = st
+            if (bufferWidth != null && bufferHeight != null) {
+                st.setDefaultBufferSize(bufferWidth, bufferHeight)
+            }
+            surfaceRef = Surface(st)
+            val thread = HandlerThread(threadName)
+            thread.start()
+            callbackThread = thread
+            st.setOnFrameAvailableListener(frameListener, Handler(thread.looper))
+        }
+    }
+
+    private var primarySlot: OesSlot? = null
+    private var webcamSlot: OesSlot? = null
 
     private var display: EGLDisplay? = null
     private var context: EGLContext? = null
     private var windowSurface: EGLSurface? = null
     private var displayInitialized = false
     private var contextCurrent = false
-    private var textureId = 0
-    private var surfaceTexture: SurfaceTexture? = null
-    private var decoderSurfaceRef: Surface? = null
-    private var callbackThread: HandlerThread? = null
-
-    private val frameListener = SurfaceTexture.OnFrameAvailableListener {
-        lock.withLock {
-            if (!closed) {
-                availableFrames++
-                frameSignal.signalAll()
-            }
-        }
-    }
 
     init {
         require(width > 0 && height > 0) { "Invalid export size: ${width}x$height" }
@@ -112,26 +168,24 @@ internal class ExportEgl(
             }
             contextCurrent = true
 
-            textureId = createVideoTexture()
-            val st = SurfaceTexture(textureId)
-            surfaceTexture = st
-            st.setDefaultBufferSize(width, height)
-            val decoder = Surface(st)
-            decoderSurfaceRef = decoder
-
-            val thread = HandlerThread("tapswoop-export-egl")
-            thread.start()
-            callbackThread = thread
-            st.setOnFrameAvailableListener(frameListener, Handler(thread.looper))
+            val primary = OesSlot("primary")
+            primarySlot = primary
+            primary.create(width, height, "tapswoop-export-egl")
+            if (enableWebcam) {
+                val webcam = OesSlot("webcam")
+                webcamSlot = webcam
+                webcam.create(null, null, "tapswoop-export-egl-webcam")
+            }
         } catch (t: Throwable) {
             releaseResources()
             throw t
         }
-        decoderSurface = checkNotNull(decoderSurfaceRef) { "Decoder surface was not created" }
-        videoTexture = textureId
+        val primary = checkNotNull(primarySlot) { "Primary OES slot was not created" }
+        decoderSurface = checkNotNull(primary.surfaceRef) { "Decoder surface was not created" }
+        videoTexture = primary.textureId
     }
 
-    /** Wake any thread currently blocked in [latchFrame] for prompt cancellation. */
+    /** Wake any thread currently blocked in [latchFrame] or [latchWebcamFrame]. */
     fun signalCancel() {
         lock.withLock {
             frameSignal.signalAll()
@@ -139,16 +193,31 @@ internal class ExportEgl(
     }
 
     /**
-     * Waits up to [FRAME_WAIT_TIMEOUT_MS] for one decoder frame callback, then
-     * latches it into [videoTexture] and updates [transform] (column-major).
-     * Throws [IllegalStateException] on timeout, interruption, or if closed,
-     * or [java.util.concurrent.CancellationException] when [cancelled] is true.
+     * Waits up to [FRAME_WAIT_TIMEOUT_MS] for one primary decoder frame
+     * callback, then latches it into [videoTexture] and updates [transform]
+     * (column-major). Throws [IllegalStateException] on timeout,
+     * interruption, or if closed, or
+     * [java.util.concurrent.CancellationException] when [cancelled] is true.
      */
     fun latchFrame(cancelled: () -> Boolean = { false }) {
+        latchSlot(checkNotNull(primarySlot) { "ExportEgl is closed" }, cancelled)
+    }
+
+    /**
+     * Webcam counterpart of [latchFrame]: waits for one webcam decoder
+     * frame, latches it into [webcamTexture] and updates [webcamTransform].
+     * Throws [IllegalStateException] when the webcam slot is disabled.
+     */
+    fun latchWebcamFrame(cancelled: () -> Boolean = { false }) {
+        val slot = webcamSlot ?: throw IllegalStateException("Webcam OES slot is not enabled")
+        latchSlot(slot, cancelled)
+    }
+
+    private fun latchSlot(slot: OesSlot, cancelled: () -> Boolean) {
         requireOpenAndOwner("latchFrame")
         val deadlineNs = System.nanoTime() + FRAME_WAIT_TIMEOUT_MS * 1_000_000L
         lock.withLock {
-            while (availableFrames == 0L) {
+            while (slot.availableFrames == 0L) {
                 if (cancelled()) {
                     throw java.util.concurrent.CancellationException("Surface export cancelled")
                 }
@@ -156,21 +225,21 @@ internal class ExportEgl(
                 val remainingNs = deadlineNs - System.nanoTime()
                 if (remainingNs <= 0L) {
                     throw IllegalStateException(
-                        "Timed out after ${FRAME_WAIT_TIMEOUT_MS} ms waiting for a decoder frame",
+                        "Timed out after ${FRAME_WAIT_TIMEOUT_MS} ms waiting for a ${slot.name} decoder frame",
                     )
                 }
                 try {
                     frameSignal.awaitNanos(minOf(remainingNs, CANCEL_POLL_NS))
                 } catch (e: InterruptedException) {
                     Thread.currentThread().interrupt()
-                    throw IllegalStateException("Interrupted waiting for a decoder frame", e)
+                    throw IllegalStateException("Interrupted waiting for a ${slot.name} decoder frame", e)
                 }
             }
-            availableFrames -= 1L
+            slot.availableFrames -= 1L
         }
-        val st = checkNotNull(surfaceTexture) { "ExportEgl is closed" }
+        val st = checkNotNull(slot.surfaceTexture) { "ExportEgl is closed" }
         st.updateTexImage()
-        st.getTransformMatrix(transform)
+        st.getTransformMatrix(slot.transform)
     }
 
     /**
@@ -248,46 +317,49 @@ internal class ExportEgl(
     }
 
     private fun releaseResources() {
+        val slots = listOfNotNull(primarySlot, webcamSlot)
         lock.withLock {
             closed = true
-            availableFrames = 0L
+            slots.forEach { it.availableFrames = 0L }
             frameSignal.signalAll()
         }
 
-        val st = surfaceTexture
-        surfaceTexture = null
-        if (st != null) {
-            quietly("clear SurfaceTexture listener") { st.setOnFrameAvailableListener(null) }
-        }
-
-        val thread = callbackThread
-        callbackThread = null
-        if (thread != null) {
-            quietly("quit decoder callback thread") { thread.quit() }
-            try {
-                thread.join(CALLBACK_JOIN_TIMEOUT_MS)
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
+        for (slot in slots) {
+            val st = slot.surfaceTexture
+            slot.surfaceTexture = null
+            if (st != null) {
+                quietly("clear ${slot.name} SurfaceTexture listener") { st.setOnFrameAvailableListener(null) }
             }
-            if (thread.isAlive) Log.w(TAG, "Decoder callback thread did not exit in time")
-        }
 
-        val decoder = decoderSurfaceRef
-        decoderSurfaceRef = null
-        if (decoder != null) {
-            quietly("release decoderSurface") { decoder.release() }
-        }
-        if (st != null) {
-            quietly("release SurfaceTexture") { st.release() }
+            val thread = slot.callbackThread
+            slot.callbackThread = null
+            if (thread != null) {
+                quietly("quit ${slot.name} decoder callback thread") { thread.quit() }
+                try {
+                    thread.join(CALLBACK_JOIN_TIMEOUT_MS)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+                if (thread.isAlive) Log.w(TAG, "${slot.name} decoder callback thread did not exit in time")
+            }
+
+            val surface = slot.surfaceRef
+            slot.surfaceRef = null
+            if (surface != null) {
+                quietly("release ${slot.name} decoderSurface") { surface.release() }
+            }
+            if (st != null) {
+                quietly("release ${slot.name} SurfaceTexture") { st.release() }
+            }
         }
 
         val dpy = display
         val surf = windowSurface
         val ctx = context
-        val tex = textureId
+        val textureIds = slots.map { it.textureId }.filter { it != 0 }
         val wasCurrent = contextCurrent
         if (wasCurrent && dpy != null) {
-            if (tex != 0) {
+            for (tex in textureIds) {
                 quietly("delete video texture") { GLES20.glDeleteTextures(1, intArrayOf(tex), 0) }
             }
             quietly("clear current EGL context") {
@@ -302,7 +374,7 @@ internal class ExportEgl(
             }
         }
         contextCurrent = false
-        textureId = 0
+        slots.forEach { it.textureId = 0 }
 
         if (dpy != null) {
             if (surf != null) {

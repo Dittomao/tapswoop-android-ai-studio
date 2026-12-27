@@ -3,6 +3,7 @@ package app.tapswoop.android
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -94,15 +95,15 @@ class SurfaceTranscoderPolicyTest {
             listOf(SurfaceTranscoderPolicy.ChunkRange(0, 360)),
             SurfaceTranscoderPolicy.computeChunkRanges(360, 60, 150, maxChunks = 2),
         )
-        // 30s @ 60fps, ipf=3s (180f GOP), default 45/55 share -> 720 (4*180) vs 1080.
+        // 30s @ 60fps, ipf=3s (180f GOP), default share is now 50/50 -> 900 vs 900.
         assertEquals(
             listOf(
-                SurfaceTranscoderPolicy.ChunkRange(0, 720),
-                SurfaceTranscoderPolicy.ChunkRange(720, 1800),
+                SurfaceTranscoderPolicy.ChunkRange(0, 900),
+                SurfaceTranscoderPolicy.ChunkRange(900, 1800),
             ),
             SurfaceTranscoderPolicy.computeChunkRanges(1800, 60, 150, maxChunks = 2),
         )
-        // Explicit 50/50 share still yields exact midpoint GOP split.
+        // Explicit 50/50 share yields the same exact midpoint GOP split.
         assertEquals(
             listOf(
                 SurfaceTranscoderPolicy.ChunkRange(0, 900),
@@ -110,11 +111,11 @@ class SurfaceTranscoderPolicyTest {
             ),
             SurfaceTranscoderPolicy.computeChunkRanges(1800, 60, 150, maxChunks = 2, chunk0Share = 0.5),
         )
-        // 5-min @ 60fps, ipf=3s, default 45/55 -> 8100 (45*180) vs 9900.
+        // 5-min @ 60fps, ipf=3s, default 50/50 -> 9000 vs 9000.
         assertEquals(
             listOf(
-                SurfaceTranscoderPolicy.ChunkRange(0, 8100),
-                SurfaceTranscoderPolicy.ChunkRange(8100, 18000),
+                SurfaceTranscoderPolicy.ChunkRange(0, 9000),
+                SurfaceTranscoderPolicy.ChunkRange(9000, 18000),
             ),
             SurfaceTranscoderPolicy.computeChunkRanges(18000, 60, 150, maxChunks = 2),
         )
@@ -141,8 +142,15 @@ class SurfaceTranscoderPolicyTest {
             listOf(SurfaceTranscoderPolicy.ChunkRange(3, 6)),
             SurfaceTranscoderPolicy.subRangesForPieces(SurfaceTranscoderPolicy.ChunkRange(3, 6), pieces),
         )
+        // Slow-motion repeats a source instant within a piece: equal neighbours
+        // are legal, and a cut may jump anywhere at a piece boundary.
+        SurfaceTranscoderPolicy.validateSourceMap(
+            doubleArrayOf(0.0, 0.0, 16_666.0, 16_666.0), 100_000L, intArrayOf(0), 4,
+        )
+        SurfaceTranscoderPolicy.validateSourceMap(
+            doubleArrayOf(50_000.0, 66_666.0, 0.0, 16_666.0), 100_000L, intArrayOf(0, 2), 4,
+        )
         val rejects = listOf(
-            { SurfaceTranscoderPolicy.validateSourceMap(doubleArrayOf(0.0, 0.0), 100_000L, intArrayOf(0), 2) },
             { SurfaceTranscoderPolicy.validateSourceMap(doubleArrayOf(10.0, 5.0), 100_000L, intArrayOf(0), 2) },
             { SurfaceTranscoderPolicy.validateSourceMap(doubleArrayOf(-1.0, 5.0), 100_000L, intArrayOf(0), 2) },
             { SurfaceTranscoderPolicy.validateSourceMap(doubleArrayOf(0.0, 200_000.0), 100_000L, intArrayOf(0), 2) },
@@ -169,5 +177,318 @@ class SurfaceTranscoderPolicyTest {
         assertFalse(SurfaceTranscoderPolicy.csdMatches(sps, pps, byteArrayOf(0, 0, 0, 1, 0x66), pps))
         assertFalse(SurfaceTranscoderPolicy.csdMatches(sps, pps, sps, null))
         assertFalse(SurfaceTranscoderPolicy.csdMatches(byteArrayOf(), pps, byteArrayOf(), pps))
+    }
+
+    // ---- AacPrimingPolicy ----
+
+    private fun usForSamples(samples: Long, sampleRate: Int): Long =
+        (samples * 1_000_000L + sampleRate / 2L) / sampleRate
+
+    @Test
+    fun aacPrimingDropsOnlyConfirmedWholePackets() {
+        // 48 kHz: exact 0/1/2 packet delays drop; 3 packets is past the cap.
+        assertEquals(0, AacPrimingPolicy.computeDropPackets(0L, 0L, 48_000))
+        assertEquals(1, AacPrimingPolicy.computeDropPackets(0L, usForSamples(1024, 48_000), 48_000))
+        assertEquals(2, AacPrimingPolicy.computeDropPackets(0L, usForSamples(2048, 48_000), 48_000))
+        assertEquals(0, AacPrimingPolicy.computeDropPackets(0L, usForSamples(3072, 48_000), 48_000))
+        // Negative delay (audio starts before expected) never drops.
+        assertEquals(0, AacPrimingPolicy.computeDropPackets(100_000L, 0L, 48_000))
+        // 44.1 kHz: one exact packet drops.
+        assertEquals(1, AacPrimingPolicy.computeDropPackets(0L, usForSamples(1024, 44_100), 44_100))
+        assertEquals(2, AacPrimingPolicy.computeDropPackets(0L, usForSamples(2048, 44_100), 44_100))
+    }
+
+    @Test
+    fun aacPrimingSubPacketResidualShiftsInsteadOfDropping() {
+        // 500 samples of delay: not a whole packet, drop 0 (shift handles it).
+        assertEquals(0, AacPrimingPolicy.computeDropPackets(0L, usForSamples(500, 48_000), 48_000))
+        // 600 samples: rounds to 1 packet but >16 samples off, so no drop --
+        // that packet is more than 40% real audio and must be kept.
+        assertEquals(0, AacPrimingPolicy.computeDropPackets(0L, usForSamples(600, 48_000), 48_000))
+        // 1030 samples: within the 16-sample tolerance of one packet, drops 1.
+        assertEquals(1, AacPrimingPolicy.computeDropPackets(0L, usForSamples(1030, 48_000), 48_000))
+        // 1008 samples is exactly 16 under one packet: still drops 1.
+        assertEquals(1, AacPrimingPolicy.computeDropPackets(0L, usForSamples(1008, 48_000), 48_000))
+        // 1007 samples is 17 under: outside tolerance, drops 0.
+        assertEquals(0, AacPrimingPolicy.computeDropPackets(0L, usForSamples(1007, 48_000), 48_000))
+    }
+
+    @Test
+    fun aacPacketPtsIsOrdinalExactMonotonicAndDriftFree() {
+        assertEquals(21_333.333333333332, AacPrimingPolicy.packetDurationUs(48_000), 0.001)
+        // First kept packet after dropping 1 lands exactly on expectedUs.
+        assertEquals(
+            1_000_000L,
+            AacPrimingPolicy.packetPtsUs(1, 1, 48_000, 1_000_000L),
+        )
+        // Dropped packet 0 would have landed one packet earlier.
+        assertEquals(
+            978_667L,
+            AacPrimingPolicy.packetPtsUs(0, 1, 48_000, 1_000_000L),
+        )
+        // Drift < 1 us over 14,036 packets vs the exact rational value.
+        val ordinal = 14_036
+        val exactUs = (ordinal.toLong() * 1024L * 1_000_000L + 48_000L / 2L) / 48_000L
+        val actualUs = AacPrimingPolicy.packetPtsUs(ordinal, 0, 48_000, 0L)
+        assertTrue("drift ${actualUs - exactUs}us", kotlin.math.abs(actualUs - exactUs) < 1L)
+        // Strictly monotonic across a window (no container-timescale jitter).
+        var previous = Long.MIN_VALUE
+        for (n in 0..5_000) {
+            val pts = AacPrimingPolicy.packetPtsUs(n, 2, 44_100, 123_456L)
+            assertTrue(pts > previous)
+            previous = pts
+        }
+    }
+
+    @Test
+    fun aacPacketPtsHasNoOverflowOverSixHours() {
+        // 6 h at 48 kHz is 1,012,500 AAC-LC packets exactly.
+        assertEquals(
+            21_600_000_000L,
+            AacPrimingPolicy.packetPtsUs(1_012_500, 0, 48_000, 0L),
+        )
+        // Tail cap mirrors the TS `sample >= outputSamples` drop.
+        assertTrue(AacPrimingPolicy.shouldStopAtDuration(100L, 100L))
+        assertFalse(AacPrimingPolicy.shouldStopAtDuration(99L, 100L))
+        assertFalse(AacPrimingPolicy.shouldStopAtDuration(Long.MAX_VALUE, Long.MAX_VALUE))
+        assertFalse(AacPrimingPolicy.shouldStopAtDuration(5L, 0L))
+    }
+
+    // ---- SamplePool ----
+
+    @Test
+    fun samplePoolRecyclesAndRetainsGrownBuffer() {
+        val pool = SamplePool()
+        val first = pool.acquire()
+        first.size = 123
+        first.ptsUs = 456L
+        pool.ensureCapacity(first, 1024 * 1024)
+        val grownCapacity = first.buf.capacity()
+        assertTrue(grownCapacity >= 1024 * 1024)
+        pool.recycle(first)
+        val second = pool.acquire()
+        assertSame(first, second)
+        assertEquals(0, second.size)
+        assertEquals(0L, second.ptsUs)
+        assertTrue(second.buf.capacity() >= grownCapacity)
+        pool.recycle(second)
+    }
+
+    @Test
+    fun samplePoolCapsCreationAt48BuffersAnd32MiB() {
+        val pool = SamplePool()
+        val envelopes = List(SamplePool.MAX_BUFFERS) { pool.acquire() }
+        assertEquals(SamplePool.MAX_BUFFERS, pool.createdBuffers)
+        assertEquals(SamplePool.MAX_BUFFERS * SamplePool.INITIAL_CAPACITY_BYTES.toLong(), pool.totalDirectBytes)
+        assertTrue(pool.totalDirectBytes <= SamplePool.MAX_DIRECT_BYTES)
+        pool.recycle(envelopes[0])
+        // A recycled envelope is reused instead of creating buffer 49.
+        assertSame(envelopes[0], pool.acquire())
+        assertEquals(SamplePool.MAX_BUFFERS, pool.createdBuffers)
+        envelopes.drop(1).forEach(pool::recycle)
+    }
+
+    // ---- SurfacePlan v3 validators (policy level; binary parse needs a device) ----
+
+    @Test
+    fun planVersionAndMimeGates() {
+        SurfaceTranscoderPolicy.validatePlanVersion(1)
+        SurfaceTranscoderPolicy.validatePlanVersion(2)
+        SurfaceTranscoderPolicy.validatePlanVersion(3)
+        assertThrowsIllegalArgument { SurfaceTranscoderPolicy.validatePlanVersion(0) }
+        assertThrowsIllegalArgument { SurfaceTranscoderPolicy.validatePlanVersion(4) }
+        assertTrue(SurfaceTranscoderPolicy.isSupportedSdrMime("video/avc"))
+        assertTrue(SurfaceTranscoderPolicy.isSupportedSdrMime("video/hevc"))
+        assertTrue(SurfaceTranscoderPolicy.isSupportedSdrMime("VIDEO/HEVC"))
+        assertFalse(SurfaceTranscoderPolicy.isSupportedSdrMime("video/vp9"))
+        assertFalse(SurfaceTranscoderPolicy.isSupportedSdrMime("video/av01"))
+        assertFalse(SurfaceTranscoderPolicy.isSupportedSdrMime("video/dolby-vision"))
+        assertFalse(SurfaceTranscoderPolicy.isSupportedSdrMime(null))
+    }
+
+    @Test
+    fun planV3EntryValidatorsEnforceBounds() {
+        SurfaceTranscoderPolicy.validateAtlasRect(floatArrayOf(0f, 0f, 4096f, 4096f))
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateAtlasRect(floatArrayOf(-1f, 0f, 10f, 10f))
+        }
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateAtlasRect(floatArrayOf(4000f, 0f, 200f, 10f))
+        }
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateAtlasRect(floatArrayOf(0f, 0f, 10f, Float.NaN))
+        }
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateAtlasRect(floatArrayOf(0f, 0f, 10f, 10f), atlasWidth = 8192)
+        }
+
+        SurfaceTranscoderPolicy.validateCaptionPose(FloatArray(5))
+        assertThrowsIllegalArgument { SurfaceTranscoderPolicy.validateCaptionPose(FloatArray(4)) }
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateCaptionPose(floatArrayOf(0f, 0f, Float.POSITIVE_INFINITY, 0f, 0f))
+        }
+        SurfaceTranscoderPolicy.validateWebcamPose(FloatArray(11))
+        assertThrowsIllegalArgument { SurfaceTranscoderPolicy.validateWebcamPose(FloatArray(10)) }
+
+        val layout = floatArrayOf(10f, 20f, 200f, 80f)
+        SurfaceTranscoderPolicy.validateAnnotationEntry(
+            0, 60, 1, layout, frameCount = 120, rectCount = 2,
+        )
+        // Layout rects may extend partially outside the source frame.
+        SurfaceTranscoderPolicy.validateAnnotationEntry(
+            0, 60, 0, floatArrayOf(-12f, 0f, 200f, 80f), frameCount = 120, rectCount = 2,
+        )
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateAnnotationEntry(
+                0, 60, 2, layout, frameCount = 120, rectCount = 2,
+            )
+        }
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateAnnotationEntry(
+                60, 60, 0, layout, frameCount = 120, rectCount = 2,
+            )
+        }
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateAnnotationEntry(
+                0, 121, 0, layout, frameCount = 120, rectCount = 2,
+            )
+        }
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateAnnotationEntry(
+                0, 60, 0, floatArrayOf(0f, 0f, 0f, 80f), frameCount = 120, rectCount = 2,
+            )
+        }
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateAnnotationEntry(
+                0, 60, 0, floatArrayOf(0f, Float.NaN, 10f, 80f), frameCount = 120, rectCount = 2,
+            )
+        }
+
+        val tint = floatArrayOf(0.1f, 0.2f, 0.3f, 0.4f)
+        SurfaceTranscoderPolicy.validateBlurEntry(
+            0, 60, floatArrayOf(10f, 10f, 100f, 50f), strengthPx = 12f, colorRgba = tint,
+            frameCount = 120, frameWidth = 1280, frameHeight = 720,
+        )
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateBlurEntry(
+                0, 60, floatArrayOf(1200f, 10f, 100f, 50f), strengthPx = 12f, colorRgba = tint,
+                frameCount = 120, frameWidth = 1280, frameHeight = 720,
+            )
+        }
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateBlurEntry(
+                0, 121, floatArrayOf(10f, 10f, 100f, 50f), strengthPx = 12f, colorRgba = tint,
+                frameCount = 120, frameWidth = 1280, frameHeight = 720,
+            )
+        }
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateBlurEntry(
+                0, 60, floatArrayOf(10f, 10f, 100f, 50f), strengthPx = 121f, colorRgba = tint,
+                frameCount = 120, frameWidth = 1280, frameHeight = 720,
+            )
+        }
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateBlurEntry(
+                0, 60, floatArrayOf(10f, 10f, 100f, 50f), strengthPx = 12f,
+                colorRgba = floatArrayOf(0f, 0f, 0f, 1.5f),
+                frameCount = 120, frameWidth = 1280, frameHeight = 720,
+            )
+        }
+
+        SurfaceTranscoderPolicy.validateWebcamHeader(
+            rect = floatArrayOf(100f, 100f, 200f, 100f), radiusPx = 20f, rotationDeg = 270,
+            cropRect = floatArrayOf(0.1f, 0.1f, 0.8f, 0.8f), shadowAlpha = 0.35f, rimAlpha = 0.5f,
+            outputWidth = 1280, outputHeight = 720,
+        )
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateWebcamHeader(
+                floatArrayOf(100f, 100f, 200f, 100f), radiusPx = 60f, rotationDeg = 0,
+                cropRect = floatArrayOf(0f, 0f, 1f, 1f), shadowAlpha = 0f, rimAlpha = 0f,
+                outputWidth = 1280, outputHeight = 720,
+            )
+        }
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateWebcamHeader(
+                floatArrayOf(1200f, 100f, 200f, 100f), radiusPx = 20f, rotationDeg = 0,
+                cropRect = floatArrayOf(0f, 0f, 1f, 1f), shadowAlpha = 0f, rimAlpha = 0f,
+                outputWidth = 1280, outputHeight = 720,
+            )
+        }
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateWebcamHeader(
+                floatArrayOf(100f, 100f, 200f, 100f), radiusPx = 20f, rotationDeg = 45,
+                cropRect = floatArrayOf(0f, 0f, 1f, 1f), shadowAlpha = 0f, rimAlpha = 0f,
+                outputWidth = 1280, outputHeight = 720,
+            )
+        }
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateWebcamHeader(
+                floatArrayOf(100f, 100f, 200f, 100f), radiusPx = 20f, rotationDeg = 0,
+                cropRect = floatArrayOf(0.5f, 0f, 0.6f, 1f), shadowAlpha = 0f, rimAlpha = 0f,
+                outputWidth = 1280, outputHeight = 720,
+            )
+        }
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateWebcamHeader(
+                floatArrayOf(100f, 100f, 200f, 100f), radiusPx = 20f, rotationDeg = 0,
+                cropRect = floatArrayOf(0f, 0f, 1f, 1f), shadowAlpha = 1.5f, rimAlpha = 0f,
+                outputWidth = 1280, outputHeight = 720,
+            )
+        }
+
+        SurfaceTranscoderPolicy.validateWebcamTimesUs(doubleArrayOf(-1.0, 0.0, 16_666.0), frameCount = 3)
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateWebcamTimesUs(doubleArrayOf(0.0), frameCount = 3)
+        }
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateWebcamTimesUs(doubleArrayOf(-2.0, 0.0, 1.0), frameCount = 3)
+        }
+        assertThrowsIllegalArgument {
+            SurfaceTranscoderPolicy.validateWebcamTimesUs(doubleArrayOf(0.0, Double.NaN, 1.0), frameCount = 3)
+        }
+    }
+
+    @Test
+    fun planV3EntryDataHoldersCarryFields() {
+        val annotation = AnnotationEntry(
+            startFrame = 10, endFrame = 70, rectIndex = 2,
+            layoutRect = floatArrayOf(1f, 2f, 3f, 4f), zIndex = 7,
+        )
+        assertEquals(10, annotation.startFrame)
+        assertEquals(70, annotation.endFrame)
+        assertEquals(2, annotation.rectIndex)
+        assertEquals(3f, annotation.layoutRect[2], 0f)
+        assertEquals(7, annotation.zIndex)
+        val blur = BlurEntry(
+            startFrame = 0, endFrame = 30, rect = floatArrayOf(1f, 2f, 3f, 4f),
+            strengthPx = 12.5f, colorRgba = floatArrayOf(0.1f, 0.2f, 0.3f, 0.4f), zIndex = -3,
+        )
+        assertEquals(3f, blur.rect[2], 0f)
+        assertEquals(12.5f, blur.strengthPx, 0f)
+        assertEquals(0.4f, blur.colorRgba[3], 0f)
+        assertEquals(-3, blur.zIndex)
+        val webcam = WebcamHeader(
+            rect = floatArrayOf(0f, 0f, 320f, 240f), radiusPx = 24f, mirror = true,
+            rotationDeg = 270, cropRect = floatArrayOf(0f, 0f, 1f, 1f),
+            shadowAlpha = 0.35f, rimAlpha = 0.5f, hasTimeStream = true,
+        )
+        assertTrue(webcam.mirror)
+        assertEquals(24f, webcam.radiusPx, 0f)
+        assertEquals(270, webcam.rotationDeg)
+        assertEquals(0.35f, webcam.shadowAlpha, 0f)
+        assertEquals(0.5f, webcam.rimAlpha, 0f)
+        assertTrue(webcam.hasTimeStream)
+        assertEquals(5, SurfacePlan.CAPTION_POSE_SIZE)
+        assertEquals(11, SurfacePlan.WEBCAM_POSE_SIZE)
+    }
+
+    private fun assertThrowsIllegalArgument(check: () -> Unit) {
+        var threw = false
+        try {
+            check()
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue("expected IllegalArgumentException", threw)
     }
 }

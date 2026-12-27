@@ -33,6 +33,7 @@ import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.lifecycle.Lifecycle
 import org.json.JSONObject
 import java.lang.ref.WeakReference
@@ -446,6 +447,10 @@ object SileoOverlay {
         }
         hudPanelPause = pause
         hudPanelMute = mute
+        // Initial state descriptions (and labels) for TalkBack; the update
+        // helpers below keep them in sync on later state changes.
+        updateHudPanelPauseLabel()
+        updateHudPanelMuteLabel()
         val buttonParams = { marginEnd: Int ->
             LinearLayout.LayoutParams(0, dp(48f), 1f).apply { this.marginEnd = marginEnd }
         }
@@ -541,7 +546,11 @@ object SileoOverlay {
     }
 
     private fun updateHudPanelPauseLabel() {
-        hudPanelPause?.text = if (hudPausedUi) "Resume" else "Pause"
+        val button = hudPanelPause ?: return
+        button.text = if (hudPausedUi) "Resume" else "Pause"
+        // ViewCompat: the platform stateDescription property is API 30+ and
+        // minSdk is 29. The label is the action; this is the current state.
+        ViewCompat.setStateDescription(button, if (hudPausedUi) "Paused" else "Recording")
     }
 
     private fun updateHudPanelMuteLabel() {
@@ -549,6 +558,10 @@ object SileoOverlay {
         val muted = CaptureSession.isMicMuted()
         button.text = if (muted) "Unmute" else "Mute"
         button.setTextColor(if (muted) 0xFFFBBF24.toInt() else 0xFFF4F4F4.toInt())
+        ViewCompat.setStateDescription(
+            button,
+            if (muted) "Microphone muted" else "Microphone unmuted",
+        )
     }
 
     private fun hudPanelButton(
@@ -936,7 +949,7 @@ object SileoOverlay {
         // MainActivity already pads the host for system bars. Measure against
         // that host so CSS sees the available height even after a window resize.
         val webView = WebView(activity).apply {
-            settings.configureForOverlay()
+            settings.configureForOverlay(activity)
             setBackgroundColor(Color.TRANSPARENT)
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
             overScrollMode = View.OVER_SCROLL_NEVER
@@ -1704,12 +1717,18 @@ private class OverlayRoot(
     }
 }
 
-private fun WebSettings.configureForOverlay() {
+private fun WebSettings.configureForOverlay(context: Context? = null) {
     javaScriptEnabled = true
-    // Match MainActivity's app WebView: the setup page's CSS pixel sizes
-    // (and the heights it reports back through prepare()/resize()) assume
-    // resident text at 100%, unaffected by the system font-scale setting.
-    textZoom = 100
+    // Respect the system font scale (the large-text accessibility setting)
+    // but never shrink below 100%. WebSettings' own textZoom default is a
+    // fixed 100 that does not follow configuration.fontScale, so derive the
+    // zoom from it explicitly; forcing 100 here used to discard a user's
+    // larger-text setting. The setup page's CSS pixel sizes (and the heights
+    // it reports back through prepare()/resize()) scale with textZoom, so
+    // following fontScale keeps the compact pill's text crisp at
+    // accessibility sizes instead of clamping it down.
+    val fontScale = context?.resources?.configuration?.fontScale ?: 1f
+    textZoom = (100f * fontScale).roundToInt().coerceAtLeast(100)
     domStorageEnabled = false
     allowFileAccess = false
     allowContentAccess = false

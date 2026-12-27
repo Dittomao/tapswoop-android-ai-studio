@@ -25,11 +25,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  * process important enough to finish, and its ongoing notification tells the
  * user why TapSwoop is still running.
  *
- * Active state has two sources, either of which keeps the service up:
+ * Active state has three sources, any of which keeps the service up:
  *  - [ExportStreams] stream sessions (the byte-channel MP4/GIF path), driven
  *    by [setStreamActive];
  *  - the renderer itself via `NativeBridge.setExportActive` (GIF optimisation
- *    and other non-stream exports), driven by [setBridgeActive].
+ *    and other non-stream exports), driven by [setBridgeActive];
+ *  - the native surface export job ([SurfaceExportJob]), driven by
+ *    [setSurfaceActive] — its encode runs off-renderer, so neither of the
+ *    sources above necessarily fires while it transcodes.
  */
 class ExportForegroundService : Service() {
 
@@ -146,6 +149,7 @@ class ExportForegroundService : Service() {
 
         private val bridgeActive = AtomicBoolean(false)
         private val streamActive = AtomicBoolean(false)
+        private val surfaceActive = AtomicBoolean(false)
 
         @Volatile
         private var active = false
@@ -196,9 +200,15 @@ class ExportForegroundService : Service() {
             update(context.applicationContext)
         }
 
+        /** Surface-export source ([SurfaceExportJob] slot occupied). */
+        fun setSurfaceActive(context: Context, value: Boolean) {
+            surfaceActive.set(value)
+            update(context.applicationContext)
+        }
+
         @Synchronized
         private fun update(context: Context) {
-            val sourcesActive = bridgeActive.get() || streamActive.get()
+            val sourcesActive = bridgeActive.get() || streamActive.get() || surfaceActive.get()
             if (!sourcesActive) {
                 // Every source idle: a still-running export has ended, so a
                 // latched timeout no longer applies to the next export.
@@ -259,9 +269,10 @@ class ExportForegroundService : Service() {
 
         /**
          * System-timeout rollback: protection has ended for good, so this
-         * clears *all* state coherently — both source flags, the advertised
-         * active flag (notifying listeners so the renderer releases
-         * priority/keep-screen-on) — and latches [timedOut] so later
+         * clears *all* state coherently — every source flag (bridge, stream
+         * and surface), the advertised active flag (notifying listeners
+         * so the renderer releases priority/keep-screen-on) — and
+         * latches [timedOut] so later
          * periodic refreshes cannot resurrect a background
          * `startForegroundService` attempt (see [timedOut]). Sources that
          * re-assert afterwards (stream writes) are absorbed by the latch
@@ -271,6 +282,7 @@ class ExportForegroundService : Service() {
         private fun rollbackAfterTimeout() {
             bridgeActive.set(false)
             streamActive.set(false)
+            surfaceActive.set(false)
             timedOut = true
             val previous = active
             active = false

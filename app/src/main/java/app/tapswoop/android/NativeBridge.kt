@@ -108,10 +108,46 @@ class NativeBridge(
         return surfaceExport.start(resolveMediaArg(video) ?: return "", plan)
     }
 
+    /**
+     * Webcam variant of [startSurfaceExport]: trailing [webcamPath] resolved
+     * through the media registry exactly like [video] (never a raw arbitrary
+     * path); an empty value means no webcam. Distinct method name avoids
+     * WebView `@JavascriptInterface` overload-dispatch quirks on older
+     * Chromium builds; strict parity stays clean because these are
+     * `__tapswoopHost` methods, not `electronAPI`.
+     */
+    @JavascriptInterface
+    fun startSurfaceExportWithWebcam(video: String, plan: String, webcamPath: String): String {
+        if (closed.get() || video.length > 8192 || plan.length > 1024 || webcamPath.length > 8192) return ""
+        val webcamFile = webcamPath.takeIf { it.isNotEmpty() }
+            ?.let { resolveMediaArg(it) ?: return "" }
+        return surfaceExport.start(resolveMediaArg(video) ?: return "", plan, webcamFile = webcamFile)
+    }
+
     @JavascriptInterface
     fun startSurfaceExportWithAudio(video: String, plan: String, audioPath: String): String {
         if (closed.get() || video.length > 8192 || plan.length > 1024 || audioPath.length > 1024) return ""
         return surfaceExport.start(resolveMediaArg(video) ?: return "", plan, audioPath)
+    }
+
+    /** Webcam variant of [startSurfaceExportWithAudio]; see [startSurfaceExportWithWebcam]. */
+    @JavascriptInterface
+    fun startSurfaceExportWithAudioAndWebcam(
+        video: String,
+        plan: String,
+        audioPath: String,
+        webcamPath: String,
+    ): String {
+        if (closed.get() || video.length > 8192 || plan.length > 1024 ||
+            audioPath.length > 1024 || webcamPath.length > 8192
+        ) {
+            return ""
+        }
+        val webcamFile = webcamPath.takeIf { it.isNotEmpty() }
+            ?.let { resolveMediaArg(it) ?: return "" }
+        return surfaceExport.start(
+            resolveMediaArg(video) ?: return "", plan, audioPath, webcamFile = webcamFile,
+        )
     }
 
     @JavascriptInterface

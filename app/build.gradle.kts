@@ -50,6 +50,18 @@ fun buildConfigString(value: String): String = "\"" + value.replace("\\", "\\\\"
 fun debugFirebaseApplicationId(): String =
     localProp("tapswoop.firebaseApplicationIdDebug").ifBlank { localProp("tapswoop.firebaseApplicationId") }
 
+// Opt-in x86_64 emulator support for *debug* builds only:
+//   -PtapswoopEmulatorX86_64=true
+// Release (APK and AAB) stays strictly arm64-v8a regardless: the bundled
+// Whisper native binding ships arm64 only. With the flag, debug variants
+// drop the ndk abiFilters and exclude the arm64 native libraries at
+// packaging time (see `androidComponents` below), producing an ABI-neutral
+// APK that installs on x86_64 emulators; captions then report the native
+// engine unavailable instead of crashing (AutoCaptions). Absent the flag,
+// debug is identical to before, working Whisper captions included.
+val emulatorX86_64Debug =
+    providers.gradleProperty("tapswoopEmulatorX86_64").orNull?.toBoolean() ?: false
+
 android {
     namespace = "app.tapswoop.android"
     // compileSdk and targetSdk are both 36 (Android 16): Google Play requires
@@ -65,10 +77,9 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
-        // arm64-v8a only: the bundled whisper.cpp native binding is arm64
-        // (and Play requires 64-bit), so other ABIs would ship a broken
-        // captions engine. Dropping them also stops duplicate .so packaging.
-        ndk { abiFilters += "arm64-v8a" }
+        // arm64-v8a only for release (and debug by default): the bundled
+        // whisper.cpp native binding is arm64 (and Play requires 64-bit).
+        // See buildTypes below for the opt-in emulatorX86_64Debug flag.
         buildConfigField("String", "FIREBASE_API_KEY", buildConfigString(localProp("tapswoop.firebaseApiKey")))
         buildConfigField(
             "String",
@@ -138,6 +149,9 @@ android {
 
     buildTypes {
         debug {
+            if (!emulatorX86_64Debug) {
+                ndk { abiFilters += "arm64-v8a" }
+            }
             // Keep the debug package separate so it can sit beside the release
             // install, but share the release versionName so Crashlytics/GA4
             // version lists only show 0.1.0 (never "-debug").
@@ -154,6 +168,7 @@ android {
             )
         }
         release {
+            ndk { abiFilters += "arm64-v8a" }
             isMinifyEnabled = true
             isShrinkResources = true
             signingConfigs.findByName("release")?.let { signingConfig = it }
@@ -188,6 +203,18 @@ android {
     lint {
         // :app:lintDebug is clean (0 errors); warnings stay non-fatal.
         abortOnError = true
+    }
+}
+
+// Variant-scoped half of the x86_64 emulator flag above. Only debug
+// variants, and only with -PtapswoopEmulatorX86_64=true, exclude the arm64
+// .so files (Whisper) so the debug APK becomes ABI-neutral and installs on
+// x86_64 emulators. Release APK/AAB remain strictly arm64-v8a.
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        if (emulatorX86_64Debug) {
+            variant.packaging.jniLibs.excludes.add("**/arm64-v8a/*.so")
+        }
     }
 }
 

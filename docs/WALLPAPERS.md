@@ -13,7 +13,7 @@ wallpapers and the uncurated leftovers were removed on 2026-12-26.
 | `iris-grain.jpg` | Iris Grain | `magicpattern-bevXKKL7E9g-unsplash.jpg` | Unsplash artwork by MagicPattern |
 | `violet-haze.jpg` | Violet Haze | `magicpattern-65O4Dw6-xLg-unsplash.jpg` | Unsplash artwork by MagicPattern |
 | `midnight-gradient.jpg` | Midnight Gradient | `magicpattern-8h_tctpq4h0-unsplash.jpg` | Unsplash artwork by MagicPattern; default wallpaper |
-| `emerald-nebula.jpg` | Emerald Nebula | `green-abstract-gradient-background.jpg` | Project-supplied abstract background |
+| `emerald-nebula.jpg` | Emerald Nebula | Procedural (TapSwoop original) | Domain-warped emerald/teal nebula generated for TapSwoop (1920×1080) |
 | `blue-glass.jpg` | Blue Glass | `alex-shuper-easvYe4ixJk-unsplash.jpg` | Unsplash photo by Alex Shuper |
 
 ## Licence notes
@@ -22,9 +22,9 @@ wallpapers and the uncurated leftovers were removed on 2026-12-26.
   under the [Unsplash License](https://unsplash.com/license): free to use and
   modify, attribution appreciated but not required; they may not be sold
   unmodified or used to build a competing stock/wallpaper service.
-- `emerald-nebula.jpg` is the abstract gradient supplied with the wallpaper
-  update; record its original source here if a stock/library licence page is
-  available.
+- `emerald-nebula.jpg` was replaced on 2026-12-27 with original procedural
+  domain-warped nebula artwork generated for TapSwoop, removing the unrecorded
+  third-party provenance.
 - PNGs were flattened to opaque RGB PNG so transparent pixels can never expose
   black behind a wallpaper.
 

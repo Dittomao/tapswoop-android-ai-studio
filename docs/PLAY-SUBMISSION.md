@@ -87,23 +87,22 @@ Nord 5 on 2026-12-25 (opens Privacy Policy in Chrome).
 
 ## Release artifact to upload
 
-- **2026-12-27 final artifacts (`feat/fast-surface-export`: GPU `SurfacePlan` v2 trims/cuts/mutes, `FileChannel` spool merge + `45/55` split, 30-min FGS-protected background export, `KEY_ALLOW_FRAME_DROP=0` + chunk-1 internal retry, Android `1:1`/`4:5` short-edge tier cap, centered toast `×`, hidden skeleton shimmer stop, `autoLoad: false` preview fix, `TapSwoop Debug` label):**
+- **2026-12-27 v3 artifacts (`feat/fast-surface-export`: post-recording preview glitch fix, GPU `SurfaceTranscoder` v3 w/ `MuxerWriter` + `AudioPassthrough` priming + overlays/webcam/speed/audio/HEVC-SDR, `TapSwoopServer` CSP, lock-free rotation fallback, TalkBack/a11y polish, exact `4:5` `1080×1350`/`720×900`, opt-in `x86_64` debug flag, original `emerald-nebula.jpg` + optimized wallpapers):**
   - Upload target: `app/build/outputs/bundle/release/app-release.aab`
-    (`23,273,631` bytes, SHA-256
-    `18E700B94A914CBEB51C3C2C3A5077A6B842B8BA4285EA214CCAB2445B7F44D0`)
+    (`22,380,257` bytes, SHA-256
+    `975D11EE2A660C15A22A9ACB53DF0AE65399C633A53B0C6B3E4D240ADA024E70`)
   - Local test APK: `app/build/outputs/apk/release/app-release.apk`
-    (`26,902,856` bytes, SHA-256
-    `D35FE64961E49D003672A7798807696872E4789A0A41C56EE34FFD91A10FBABB`)
+    (`25,992,172` bytes, SHA-256
+    `B43CE44FA72B45992D9B0425683925AC984471CF9D0F237DEF1EDA31E6543C89`)
   - Built with `.\gradlew.bat --offline :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease :app:bundleRelease -x :app:uploadCrashlyticsMappingFileRelease`
-    (`BUILD SUCCESSFUL in 2m 51s`; `update-exporter.mjs --check`, bridge+demux
-    `63/63`, parity `--strict` `137/208`, `tsc --noEmit` clean, Vitest
-    `310/310` across 22 files, JVM `394/394`, `lintDebug` `0` errors / `75`
-    warnings, patch reverse-check `exit 0`; `apksigner` v2 Verifies;
-    `jarsigner -verify` `jar verified.`). Verified live and installed on Nord 5
-    (`b4ba93a8`, clean launch, 0 crashes/ANRs).
-- Supersedes earlier 2026-12-27 (`30F503BC…0C72` / `DD598654…9162`,
-  `BD5D2AF6…174` / `BCA50AA4…5E76`) and 2026-12-26 (`34B7D5A2…0939` /
-  `4A5A7788…2B91`) artifacts.
+    (`BUILD SUCCESSFUL in 3m 56s`; `update-exporter.mjs --check`, bridge `53/53`,
+    parity `--strict` `137/208`, `tsc --noEmit` clean, Vitest `351/351` across
+    22 files, JVM `416/416`, `lintDebug` `0` errors / `72` warnings, patch
+    `8,577,660` B `CR: 0` `REVERSE_CHECK_OK`; `apksigner` v2 Verifies;
+    device checks pending next phone/emulator connection).
+- Supersedes earlier 2026-12-27 (`18E700B9…44D0` / `D35FE649…BABB`,
+  `30F503BC…0C72` / `DD598654…9162`, `BD5D2AF6…174` / `BCA50AA4…5E76`) and
+  2026-12-26 (`34B7D5A2…0939` / `4A5A7788…2B91`) artifacts.
 - Signed with the TapSwoop upload key:
   - SHA-1 `92:70:D0:EA:BB:7F:F4:C6:E4:70:50:0D:F9:A9:EF:F4:0A:F2:6F:97`
   - SHA-256 `B8:41:28:89:8E:8C:6D:AC:74:B7:3B:20:66:BE:E0:B8:64:24:67:A8:67:08:24:4B:4E:B8:E6:9E:63:61:C9:13`
