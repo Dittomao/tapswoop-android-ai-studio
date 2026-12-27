@@ -159012,6 +159012,49 @@ index 0000000..f5ec48a
 +		/>
 +	);
 +}
+diff --git a/src/components/ui/dialog.tsx b/src/components/ui/dialog.tsx
+index f061ec9..6c30282 100644
+--- a/src/components/ui/dialog.tsx
++++ b/src/components/ui/dialog.tsx
+@@ -15,16 +15,35 @@ export function DialogTrigger({ children }: { asChild?: boolean; children: React
+ export function DialogContent({
+ 	children,
+ 	className,
++	backdropVariant = "blur",
++	backdropClassName,
++	backdropCutOverlay,
++	containerClassName,
++	containerSize = "lg",
++	showCloseTrigger = true,
+ 	...props
+ }: Omit<ComponentProps<typeof Modal.Dialog>, "children"> & {
+ 	children?: import("react").ReactNode;
++	backdropVariant?: ComponentProps<typeof Modal.Backdrop>["variant"];
++	backdropClassName?: string;
++	backdropCutOverlay?: boolean;
++	containerClassName?: string;
++	containerSize?: ComponentProps<typeof Modal.Container>["size"];
++	showCloseTrigger?: boolean;
+ }) {
+ 	const { t } = useI18n();
+ 	return (
+-		<Modal.Backdrop variant="blur" isDismissable>
+-			<Modal.Container size="lg" placement="center">
++		<Modal.Backdrop
++			variant={backdropVariant}
++			className={backdropClassName}
++			data-cut-overlay={backdropCutOverlay || undefined}
++			isDismissable
++		>
++			<Modal.Container size={containerSize} placement="center" className={containerClassName}>
+ 				<Modal.Dialog {...props} className={cn("w-full gap-4", className)}>
+-					<Modal.CloseTrigger aria-label={t("common.actions.close", "Close")} />
++					{showCloseTrigger && (
++						<Modal.CloseTrigger aria-label={t("common.actions.close", "Close")} />
++					)}
+ 					{children}
+ 				</Modal.Dialog>
+ 			</Modal.Container>
 diff --git a/src/components/ui/icons.tsx b/src/components/ui/icons.tsx
 index 384addb..446b899 100644
 --- a/src/components/ui/icons.tsx
@@ -167189,10 +167232,10 @@ index 1f72976..feb722b 100644
  									{(["native", "16:10", "10:16"] as const).map((next) =>
 diff --git a/src/components/video-editor/layout/CutRoom.css b/src/components/video-editor/layout/CutRoom.css
 new file mode 100644
-index 0000000..1608923
+index 0000000..55746e7
 --- /dev/null
 +++ b/src/components/video-editor/layout/CutRoom.css
-@@ -0,0 +1,3021 @@
+@@ -0,0 +1,3123 @@
 +/* Android workbench chrome. The preview canvas and project look are not themed here. */
 +.cut-room {
 +	--cut-ground: #e7eef0;
@@ -170214,6 +170257,108 @@ index 0000000..1608923
 +	position: absolute;
 +	inset: -2px 0;
 +}
++
++/* Keep centered HeroUI modals vertically centered and clear of system insets. */
++.modal__container[data-placement="center"],
++.cut-dialog-container {
++	justify-content: center;
++	padding: max(16px, var(--cut-safe-top, 0px)) 16px max(16px, var(--cut-safe-bottom, 0px));
++}
++.modal__backdrop.cut-export-cancel-backdrop {
++	background: rgb(0 0 0 / .72);
++	backdrop-filter: none;
++	z-index: 1200;
++}
++.cut-room.cut-export-cancel-dialog {
++	width: min(21rem, calc(100vw - 32px));
++	max-width: 100%;
++	padding: 20px;
++	border-radius: 20px;
++	background: var(--cut-sheet, #141414);
++	color: var(--cut-ink, #f5f5f5);
++	border: 1px solid var(--cut-rule, #2a2a2a);
++	box-shadow: 0 24px 64px rgb(0 0 0 / .65);
++}
++.cut-export-cancel-message {
++	margin: 0;
++	font-size: 14px;
++	line-height: 1.45;
++	color: var(--cut-ink, #f5f5f5);
++}
++.cut-export-cancel-actions {
++	display: flex;
++	flex-wrap: wrap;
++	justify-content: flex-end;
++	gap: 10px;
++	padding-top: 4px;
++}
++.cut-room.cut-export-cancel-dialog .cut-dialog-cancel {
++	min-height: 44px;
++	padding-inline: 16px;
++	border-radius: 999px;
++	background: var(--cut-selection, #242424);
++	border: 1px solid var(--cut-rule, #2a2a2a);
++	color: var(--cut-ink, #f5f5f5);
++	font-size: 13px;
++	font-weight: 500;
++}
++.cut-room.cut-export-cancel-dialog .cut-dialog-danger {
++	min-height: 44px;
++	padding-inline: 16px;
++	border-radius: 999px;
++	background: #dc2626;
++	border: 1px solid #ef4444;
++	color: #fff;
++	font-size: 13px;
++	font-weight: 600;
++}
++
++/* Match toast cards (e.g. "Export canceled") to Cut Room's neutral palette. */
++.toast-region {
++	z-index: 1300;
++}
++.toast-region--bottom {
++	bottom: max(18px, calc(var(--cut-safe-bottom, 0px) + 14px));
++}
++.dark .toast-region .toast {
++	background: #1c1c1c;
++	color: #f5f5f5;
++	border: 1px solid #2f2f2f;
++	border-radius: 16px;
++	padding: 12px 16px;
++	box-shadow: 0 12px 32px rgb(0 0 0 / .55);
++	align-items: center;
++}
++.dark .toast-region .toast__title {
++	color: #f5f5f5;
++	font-size: 13px;
++	font-weight: 500;
++}
++.dark .toast-region .toast__description {
++	color: #a3a3a3;
++	font-size: 12px;
++}
++.dark .toast-region .toast__indicator {
++	color: #a3a3a3;
++}
++:root:not(.dark) .toast-region .toast {
++	background: #fff;
++	color: #141414;
++	border: 1px solid #dcdcdc;
++	border-radius: 16px;
++	padding: 12px 16px;
++	box-shadow: 0 10px 28px rgb(0 0 0 / .14);
++	align-items: center;
++}
++:root:not(.dark) .toast-region .toast__title {
++	color: #141414;
++	font-size: 13px;
++	font-weight: 500;
++}
++:root:not(.dark) .toast-region .toast__description {
++	color: #5a5a5a;
++	font-size: 12px;
++}
 diff --git a/src/components/video-editor/layout/CutRoomControlsMotion.css b/src/components/video-editor/layout/CutRoomControlsMotion.css
 new file mode 100644
 index 0000000..35b23c4
@@ -170955,7 +171100,7 @@ index 0000000..4a52d89
 +	});
 +});
 diff --git a/src/components/video-editor/layout/EditorExportCard.tsx b/src/components/video-editor/layout/EditorExportCard.tsx
-index fe1facb..b55d628 100644
+index fe1facb..dee3fa0 100644
 --- a/src/components/video-editor/layout/EditorExportCard.tsx
 +++ b/src/components/video-editor/layout/EditorExportCard.tsx
 @@ -1,5 +1,7 @@
@@ -170966,7 +171111,7 @@ index fe1facb..b55d628 100644
  import { toast } from "@/components/ui/toast";
  import type { useI18n } from "@/contexts/I18nContext";
  import { copyTextToClipboard } from "@/lib/clipboard";
-@@ -9,9 +11,64 @@ import { getExportFileName } from "../export/exportFileName";
+@@ -9,9 +11,85 @@ import { getExportFileName } from "../export/exportFileName";
  import type { useExportSession } from "../export/useExportSession";
  import type { useExportStatusViewModel } from "../export/useExportStatusViewModel";
  import { GifOptimizationResult } from "../GifOptimizationResult";
@@ -171009,14 +171154,35 @@ index fe1facb..b55d628 100644
 +				if (!open) onKeep();
 +			}}
 +		>
-+			<DialogContent aria-label={message} className="max-w-sm">
++			<DialogContent
++				aria-label={message}
++				backdropVariant="opaque"
++				backdropClassName="cut-dialog-backdrop cut-export-cancel-backdrop"
++				backdropCutOverlay
++				containerClassName="cut-dialog-container"
++				containerSize="sm"
++				showCloseTrigger={false}
++				className="cut-room cut-export-card cut-confirm-dialog cut-export-cancel-dialog"
++			>
 +				<div role="alertdialog" aria-label={message} className="space-y-4">
-+					<p className="text-sm text-muted-foreground">{message}</p>
-+					<div className="flex flex-wrap justify-end gap-2">
-+						<Button type="button" variant="outline" data-cut-close onClick={onKeep}>
++					<p className="cut-export-cancel-message">{message}</p>
++					<div className="cut-export-cancel-actions">
++						<Button
++							type="button"
++							variant="outline"
++							className="cut-dialog-cancel"
++							data-cut-close
++							onClick={onKeep}
++						>
 +							{keepLabel}
 +						</Button>
-+						<Button type="button" variant="destructive" data-export-cancel onClick={onStop}>
++						<Button
++							type="button"
++							variant="destructive"
++							className="cut-dialog-danger"
++							data-export-cancel
++							onClick={onStop}
++						>
 +							{stopLabel}
 +						</Button>
 +					</div>
@@ -171031,7 +171197,7 @@ index fe1facb..b55d628 100644
  	t: ReturnType<typeof useI18n>["t"];
  	session: ReturnType<typeof useExportSession>;
  	status: ReturnType<typeof useExportStatusViewModel>;
-@@ -25,6 +82,7 @@ type Props = {
+@@ -25,6 +103,7 @@ type Props = {
  };
  
  export function EditorExportCard({
@@ -171039,7 +171205,7 @@ index fe1facb..b55d628 100644
  	t,
  	session,
  	status,
-@@ -36,9 +94,36 @@ export function EditorExportCard({
+@@ -36,9 +115,36 @@ export function EditorExportCard({
  	onRetrySave,
  	onRevealFile,
  }: Props) {
@@ -171078,7 +171244,7 @@ index fe1facb..b55d628 100644
  	const label = t("editor.exportStatus.exporting", "Exporting");
  	const closeLabel = isExporting
  		? t("common.actions.cancel", "Cancel")
-@@ -50,24 +135,39 @@ export function EditorExportCard({
+@@ -50,24 +156,39 @@ export function EditorExportCard({
  	const titleSuffix = fileName.match(/(?: \d+)?\.(?:mp4|gif)$/i)?.[0];
  
  	return (
@@ -171136,7 +171302,7 @@ index fe1facb..b55d628 100644
  				<>
  					<p role="status" className="text-xs font-medium text-danger">
  						{t("editor.exportStatus.issue", "Export issue")}
-@@ -129,10 +229,23 @@ export function EditorExportCard({
+@@ -129,10 +250,23 @@ export function EditorExportCard({
  						className="self-start p-0"
  						onClick={onRevealFile}
  					>
@@ -183489,7 +183655,7 @@ index 937d37f..16ae5fa 100644
  						event.stopPropagation();
  						if (!isCaptionEditing) {
 diff --git a/src/components/video-editor/videoPlayback/PlaybackView.tsx b/src/components/video-editor/videoPlayback/PlaybackView.tsx
-index c5f9e77..f304c69 100644
+index c5f9e77..64556ac 100644
 --- a/src/components/video-editor/videoPlayback/PlaybackView.tsx
 +++ b/src/components/video-editor/videoPlayback/PlaybackView.tsx
 @@ -10,7 +10,7 @@ import type { usePlaybackWallpaper } from "./usePlaybackWallpaper";
@@ -183670,6 +183836,15 @@ index c5f9e77..f304c69 100644
  							}}
  						>
  							{annotationRegions.length > 0 && (
+@@ -337,7 +418,7 @@ export function PlaybackView(input: PlaybackViewInput) {
+ 				ref={attachVideo}
+ 				src={videoPath}
+ 				className="pointer-events-none absolute left-0 top-0 h-px w-px opacity-0"
+-				style={{ visibility: isGap ? "hidden" : "visible" }}
++				style={{ visibility: "hidden" }}
+ 				preload="auto"
+ 				playsInline
+ 				aria-hidden="true"
 diff --git a/src/components/video-editor/videoPlayback/PlaybackView.webcam.test.ts b/src/components/video-editor/videoPlayback/PlaybackView.webcam.test.ts
 new file mode 100644
 index 0000000..f44ea5b
@@ -184226,10 +184401,13 @@ index 8602713..3edac98 100644
  	if (cached?.length === samples.length) return cached;
  	const presses: Press[] = [];
 diff --git a/src/components/video-editor/videoPlayback/initializePreviewRenderer.ts b/src/components/video-editor/videoPlayback/initializePreviewRenderer.ts
-index 5b22336..1b1e598 100644
+index 5b22336..bb459d8 100644
 --- a/src/components/video-editor/videoPlayback/initializePreviewRenderer.ts
 +++ b/src/components/video-editor/videoPlayback/initializePreviewRenderer.ts
-@@ -3,6 +3,7 @@ import {
+@@ -1,8 +1,9 @@
+-import { Application } from "pixi.js";
++import { Application, Ticker } from "pixi.js";
+ import {
  	destroyPixiApplication,
  	initializePixiApplicationWithTimeout,
  } from "@/lib/pixiApplicationLifecycle";
@@ -184261,6 +184439,19 @@ index 5b22336..1b1e598 100644
  					autoDensity: true,
  					preference: backend,
  					autoStart: false,
+@@ -50,6 +56,12 @@ export const initializePixiRenderer = async (container: HTMLDivElement): Promise
+ 				PIXI_RENDERER_INIT_TIMEOUT_MS,
+ 				backend,
+ 			);
++			// Prevent Pixi's protected system ticker (registered by SchedulerSystem)
++			// from spinning a 90 Hz rAF loop while the preview is paused on Android.
++			if (touchHost) {
++				Ticker.system.autoStart = false;
++				Ticker.system.stop();
++			}
+ 			return rendererApp;
+ 		} catch (error) {
+ 			const elapsed = Math.round(performance.now() - initStarted);
 diff --git a/src/components/video-editor/videoPlayback/overlayUtils.ts b/src/components/video-editor/videoPlayback/overlayUtils.ts
 index c1ee847..2d0650b 100644
 --- a/src/components/video-editor/videoPlayback/overlayUtils.ts
