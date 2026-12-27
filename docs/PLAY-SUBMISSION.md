@@ -95,11 +95,11 @@ Nord 5 on 2026-12-25 (opens Privacy Policy in Chrome).
   `1080×1350`/`720×900`, opt-in `x86_64` debug flag, original
   `emerald-nebula.jpg` + optimized wallpapers):**
   - Upload target: `app/build/outputs/bundle/release/app-release.aab`
-    (`22,381,381` bytes, SHA-256
-    `0F06304C4D534111DE54E164F7A82FC48399A2DF7C2833BF50E4EF81BA049588`)
+    (`22,381,481` bytes, SHA-256
+    `95B867C1F7565117EBAF6C1324EA63AD7C411070CEACF9602AC734DA24EC9742`)
   - Local test APK: `app/build/outputs/apk/release/app-release.apk`
-    (`25,992,180` bytes, SHA-256
-    `F7F9625D5C699132A5A276F05D45775DF270E219693539B6769D62B6602958D4`)
+    (`25,992,256` bytes, SHA-256
+    `3D00F49E3324D7052A480CBAB3DB4CEC08D96FAC78D89EBA1DA2F0764D9966FE`)
   - Built with `.\gradlew.bat --offline :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease :app:bundleRelease`
     (`BUILD SUCCESSFUL`; `update-exporter.mjs --check` OK, bridge `53/53`,
     parity `--strict` `137/208`, `tsc --noEmit` clean, focused Vitest
@@ -117,18 +117,32 @@ Nord 5 on 2026-12-25 (opens Privacy Policy in Chrome).
     still drops desktop-only controls. Verified in the packaged WebView DOM
     (`[aria-label="TapSwoop account"]` `display: flex`, 48×48 at `x=252`,
     clicking opens sign-in/account menu).
-  - Release-build QA (2026-12-28, Nord 5 signed release, no code change):
-    camera-track take with HUD Pause/Resume/Stop passed (`joining 2
-    segment(s)`, `camera sidecar: offset=2031ms shape=circle
-    webcam=recording-20261228-022924-webcam.mp4`, 13,562,579 bytes) and editor
-    Webcam panel showed the source; TalkBack traversal passed on the Sileo
-    setup (live regions, switches, explore/double-tap, TTS playback, Microphone
-    off→on→off) and in-take HUD (Pause/Resume/Stop via TalkBack, TTS playback,
-    `capture paused`/`capture resumed`, camera sidecar + 23,974,518-byte take).
-    HUD stop left the launcher in front on this device (`cannot bring the task
-    forward` NPE; saved-notification fallback; take already adopted). Test
-    projects/recordings deleted; accessibility settings restored. AAB/APK
-    hashes above still apply.
+  - Release-build QA (2026-12-28, Nord 5 signed release): camera-track take
+    with HUD Pause/Resume/Stop passed (`joining 2 segment(s)`, `camera
+    sidecar: offset=2031ms shape=circle
+    webcam=recording-20261228-022924-webcam.mp4`, 13,562,579 bytes) and the
+    editor Webcam panel showed the source; TalkBack traversal passed on the
+    Sileo setup (live regions, switches, explore/double-tap, TTS playback,
+    Microphone off->on->off) and in-take HUD (Pause/Resume/Stop via TalkBack,
+    TTS playback, `capture paused`/`capture resumed`, camera sidecar +
+    23,974,518-byte take).
+  - HUD-Stop foreground fix (2026-12-28, included in the artifact above):
+    initial runs showed Android 16 BAL denial (`moveTaskToFrontLocked` ->
+    `BackgroundActivityStartController.abortLaunch`, logged as `cannot bring
+    the task forward: ... Intent.getComponent() ...`) because the HUD overlay
+    was hidden before finalize. `ScreenCaptureService` now keeps the HUD
+    window up until after `CaptureSession.onCaptureStopped(...)`, so the
+    `SYSTEM_ALERT_WINDOW` exemption is live when `MainActivity` moves its task
+    to front (singleTask `startActivity` fallback kept). Verified on Nord 5
+    signed release: `recording-20261228-031954.mp4` (4,658,392 bytes) wrote at
+    03:19:55.489, `moveTaskToFrontLocked` ran, task transitioned `TO_FRONT`,
+    MainActivity gained focus, and the editor loaded project
+    `20261228-031958-136374` (5.4 s) with no failure log. Gates for this
+    artifact: JVM `416/416`, lint `0` errors / `63` warnings, bridge `53/53`,
+    parity `137/208` clean, focused Vitest `161/161` (7 gate files), `tsc`
+    clean, `update-exporter --check` OK, patch reverse-check OK, `apksigner` v2
+    Verifies, `jarsigner` `jar verified.`. Test projects/recordings deleted;
+    accessibility/Tap-focus/camera/mic state restored.
 - Supersedes earlier 2026-12-27 (`975D11EE…4E70` / `B43CE44F…3C89`,
   `18E700B9…44D0` / `D35FE649…BABB`, `30F503BC…0C72` / `DD598654…9162`,
   `BD5D2AF6…174` / `BCA50AA4…5E76`) and 2026-12-26

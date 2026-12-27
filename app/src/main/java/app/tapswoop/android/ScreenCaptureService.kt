@@ -1470,7 +1470,6 @@ class ScreenCaptureService : Service() {
             stopping = true
             recording = false
             paused = false
-            SileoOverlay.hideRecordingHud()
             val endMonoUs = System.nanoTime() / 1000L
             tapSession = TelemetryClient.stopSession(this)
             runCatching { virtualDisplay?.surface = null }
@@ -1644,6 +1643,10 @@ class ScreenCaptureService : Service() {
             cleanupSegments(keepFiles = true)
             CameraBubble.stop()
             CaptureSession.onCaptureStopped(null)
+            // Keep the HUD window alive across the stop notification so the
+            // app keeps its SYSTEM_ALERT_WINDOW BAL exemption while returning
+            // to the foreground; hide it after the handoff has been posted.
+            SileoOverlay.hideRecordingHud()
             stopSelf()
             return
         }
@@ -1676,6 +1679,10 @@ class ScreenCaptureService : Service() {
         CameraBubble.stop()
         Log.i(TAG, "recording written: ${target.path} (${target.length()} bytes)")
         CaptureSession.onCaptureStopped(target)
+        // Keep the HUD window alive across the stop notification so the app
+        // keeps its SYSTEM_ALERT_WINDOW BAL exemption while returning to the
+        // foreground; hide it after the handoff has been posted.
+        SileoOverlay.hideRecordingHud()
         // One saved-recording notice: tap loss, a storage failure on the
         // camera join, an interrupted microphone, and a lost/partial
         // camera track all ride the same toast + notification instead of

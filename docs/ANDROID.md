@@ -1822,15 +1822,27 @@ the recent-login Google picker waits for the user.
   `recording written ... (13,562,579 bytes)`. The editor loaded project
   `20261228-022931-ec91c0` (25.9 s) and Look -> Webcam showed the camera
   source (`Remove from project`).
-- **HUD stop does not foreground the app**: every HUD stop on the release
-  build logged `TapSwoop: cannot bring the task forward: Attempt to invoke
-  virtual method 'android.content.ComponentName android.content.Intent.getComponent()'
-  on a null object reference`, then `recording already adopted; skipping
-  duplicate handoff`. The task stays behind the launcher (one TalkBack run
-  ended with NotificationShade in front) until the user opens the "Recording
-  saved" notification or relaunches TapSwoop; the editor already holds the
-  adopted take. The failure is caught; the saved notification is the
-  documented fallback.
+- **HUD stop no longer stays behind the launcher (fixed 2026-12-28)**: the
+  first release runs logged `cannot bring the task forward: ... Intent.getComponent()
+  on a null object reference`, leaving the launcher in front. Logcat showed
+  this was Android 16 background-activity-launch (BAL) denial
+  (`BackgroundActivityStartController.abortLaunch` ->
+  `checkBackgroundActivityStart` -> `moveTaskToFrontLocked`;
+  `callingUidHasNonAppVisibleWindow: false`, `callingUidProcState:
+  FOREGROUND_SERVICE`) because `ScreenCaptureService.stopInternal()` hid the
+  HUD overlay at the start of finalize. With targetSdk 36 the
+  `SYSTEM_ALERT_WINDOW` BAL exemption requires the overlay window to still be
+  visible. `ScreenCaptureService` now keeps the HUD window until after
+  `CaptureSession.onCaptureStopped(...)` (then hides it; `onDestroy` unchanged),
+  so `MainActivity.returnToForeground()` runs while the overlay window is
+  visible and `moveTaskToFront` succeeds; a singleTask `startActivity`
+  (`NEW_TASK | SINGLE_TOP`) is the caught fallback. Verified on the signed
+  Nord 5 release: take `recording-20261228-031954.mp4` (4,658,392 bytes)
+  wrote at 03:19:55.489, `moveTaskToFrontLocked` ran with a `TO_FRONT`
+  transition, MainActivity became focused, and the editor loaded project
+  `20261228-031958-136374` (5.4 s) with no `cannot bring` log. The HUD pill
+  stays visible for the finalize join (~2-5 s) instead of the app being
+  stranded behind the launcher.
 - **TalkBack traversal** (`com.google.android.marvin.talkback/.TalkBackService`
   enabled; training skipped; notification permission granted):
   - With TalkBack bound, the Sileo setup WebView exposes its inner controls to

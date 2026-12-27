@@ -907,19 +907,34 @@ class MainActivity : ComponentActivity() {
      *
      * The recording was started from this app and then backgrounded, so ending
      * it is the user saying they are done — the editor should be in front of
-     * them, as it is on desktop. A background *activity start* is refused on
-     * Android 10+, but reordering our own task is allowed, which is what this
-     * uses. If even that is refused, the "Recording saved" notification is the
-     * way back.
+     * them, as it is on desktop. Android 10+ blocks background activity/task
+     * launches unless an exemption applies; TapSwoop relies on its live HUD
+     * overlay's SYSTEM_ALERT_WINDOW window (kept up until after this call by
+     * ScreenCaptureService) and falls back to starting the singleTask activity
+     * if moving the task is refused. If both are refused, the "Recording
+     * saved" notification is the way back.
      */
     @Suppress("DEPRECATION")
     private fun returnToForeground() {
+        if (isFinishing || isDestroyed) return
         val task = taskId
-        if (task <= 0) return
+        if (task > 0) {
+            val moved = runCatching {
+                (getSystemService(android.app.ActivityManager::class.java))
+                    ?.moveTaskToFront(task, android.app.ActivityManager.MOVE_TASK_NO_USER_ACTION)
+            }.onFailure { Log.i(TAG, "cannot bring the task forward: ${it.message}") }.isSuccess
+            if (moved) return
+        }
         runCatching {
-            (getSystemService(android.app.ActivityManager::class.java))
-                ?.moveTaskToFront(task, android.app.ActivityManager.MOVE_TASK_NO_USER_ACTION)
-        }.onFailure { Log.i(TAG, "cannot bring the task forward: ${it.message}") }
+            startActivity(
+                Intent(this, MainActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                    )
+                },
+            )
+        }.onFailure { Log.i(TAG, "cannot start TapSwoop after a recording: ${it.message}") }
     }
 
     /**
