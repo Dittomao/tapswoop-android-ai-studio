@@ -1750,3 +1750,39 @@ the recent-login Google picker waits for the user.
   - **Adversarial review (2026-12-27, Muse Ember 1.1 max):** caught and fixed 2 P0s (`SurfaceShaders.kt` `sin/mod` typo, missing `uAtlas` uniform binds), 3 P1s (`copyToScreen` `uFlipY = 1f`, `webcamTimesUs * 1000`, `WhisperJNI` probe), and 6 P2s (bundled `clipPlayback` flush, `googleusercontent.com` CSP `img-src`, `AtomicBoolean cameraOutcomeRecorded`, blur rect output-px validation, `IX` assertion + `siv(!1)` reset in `update-exporter.mjs`, `MuxerWriter` error rethrow + bounded join / `WebcamFrameSource` EOF-past-start guard).
   - **Verified offline (no device attached during this run):** `update-exporter.mjs --check` OK; `node --check` on all 6 patched bundles; bridge `53/53`; parity `--strict` OK (`137/208`); Vitest `22/22` files / `351/351` tests + `tsc --noEmit` clean; `verify-cut-room-ui --save-recovery` (`360/390/430` + deletion + save recovery), `verify-onboarding-ui`, `verify-recorder-ui`, `verify-export-frames --surface-fallback`, and Chrome CSP check (`0` violations) all passed; packaged `4:5`/`1:1` matrix `9/9`; JVM `416/416`; `lintDebug` `0` errors / `72` warnings (`0` in `Surface*`/`WebcamFrameSource`/`ExportEgl`/`MuxerWriter`/`AudioPassthrough`/`ScreenCaptureService`/`TapSwoopServer`/`SurfaceExportJob`); `patches/tapswoop-android.patch` (`8,577,660` B, `CR: 0`, `REVERSE_CHECK_OK`); opt-in `-PtapswoopEmulatorX86_64=true` debug APK verified ABI-neutral; signed release APK (`25,992,172` B, `B43CE44F…3C89`, `apksigner` v2 Verifies) and AAB (`22,380,257` B, `975D11EE…4E70`).
   - **Pending live device check (no phone/emulator connected to `adb`):** post-recording immediate-play repro on Nord 5; GPU v3 hardware A/B exports (`MuxerWriter` 5-min benchmark + captions/annotations/blur/webcam/speed/audio/HEVC + real WebView `SurfaceTexture` rotation matrix check); real WebView CSP pass (including Google avatar image load); TalkBack traversal of Sileo + HUD; live mid-take rotation + fallback-stop handoff + release camera-track re-check; redeploy `hosting/` for updated `/licenses`.
+
+## Emulator-first verification (2026-12-27)
+
+- Testing moved to the API 37 x86_64 AVD (`Medium_Phone_API_37.0`,
+  `emulator-5554`). Build/install the ABI-neutral debug APK with
+  `.\gradlew.bat --offline -PtapswoopEmulatorX86_64=true :app:assembleDebug`
+  (`lib/*` empty; default debug and release/AAB remain `arm64-v8a`, Whisper
+  captions disabled via the existing `LinkageError` guard).
+- The AOSP Play Store emulator exposes no hardware H.264 encoder
+  (`MediaCodecList` has software encoders only), so `SurfaceTranscoder` fails
+  fast with `No hardware H.264 encoder available` and the exporter falls back to
+  WebCodecs. WebCodecs emulator runs: `3c-negpts` 360 frames / 283 audio
+  packets, first PTS 0.000, tone onset 1.02 s vs 1.00 s source; `3a-v30-editlist`
+  1,800 frames / 1,408 of 1,408 audio packets / 440 Hz present, 30.021 s
+  duration.
+- **Nord 5 hardware re-verify (`b4ba93a8`, default arm64 debug APK):**
+  `3a-v30-editlist` PASS — `1,800` frames, `1,407/1,408` AAC packets
+  (`aacDrop=1`), `mediacodec` / `c2.qti.avc.encoder`, 440 Hz present,
+  `30.02 s` duration (`13.3 s` encode, `135 fps`, `30.2 s` wall);
+  `3c-negpts` PASS — `360` frames, `282` AAC packets, first PTS `0.000`,
+  onset `1.0 s` vs `1.0 s` source, `mediacodec` (`4.5 s` encode, `79 fps`).
+  This proves the `AudioPassthrough` negative-PTS fix on hardware.
+- **`AudioPassthrough` AAC fix:** EOS is detected by
+  `sampleTrackIndex < 0` instead of rejecting negative priming `sampleTime`;
+  `AacPrimingPolicy.computeDropPackets` computes `expectedUs - firstUs`.
+  JVM unit tests `416/416`.
+- **FGS protection coalescing (`ExportForegroundService.kt`):** emulator runs
+  showed plan upload / native surface probe / WebCodecs fallback flipping
+  protection sources several times in one export start and an intermittent
+  `ForegroundServiceDidNotStartInTimeException` while the editor stalled the
+  main thread. Updates now start the service only on the inactive-to-active
+  transition and stop it after a 750 ms idle grace, cancelling the pending stop
+  on reactivation. Emulator rerun: one service start and one stop for the whole
+  30 s export, no crash; JVM `416/416`; `lintDebug` `0` errors / `71` warnings.
+  `dev/verification/v3-emulator/run.mjs` is the ignored emulator copy of the v3
+  battery (reusing `v3-nord5/fixtures`).

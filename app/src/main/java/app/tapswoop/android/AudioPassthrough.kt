@@ -52,7 +52,10 @@ internal class AudioPassthrough private constructor(
 
     fun writeDue(muxer: MediaMuxer, track: Int, throughUs: Long, checkActive: () -> Unit) {
         if (isEmpty) return
-        while (extractor.sampleTime >= 0L) {
+        // MediaExtractor reports EOS via sampleTrackIndex == -1 (or sampleSize == -1).
+        // Never test sampleTime < 0L: edit-list AAC priming packets carry valid
+        // negative presentation timestamps (e.g. -21333 us).
+        while (extractor.sampleTrackIndex >= 0) {
             val absoluteUs = AacPrimingPolicy.packetPtsUs(
                 sourceOrdinal, dropPackets, sampleRate, expectedUs,
             )
@@ -119,7 +122,7 @@ internal class AudioPassthrough private constructor(
                 val expectedUs = originPtsUs + audioDelayUs
                 val firstUs = extractor.sampleTime
                 val capUs = durationCapUs(videoDurationUs, allowAudioTailUs)
-                if (firstUs < 0L) {
+                if (extractor.sampleTrackIndex < 0) {
                     return AudioPassthrough(
                         extractor, format, originPtsUs, expectedUs, sampleRate,
                         dropPackets = 0, isEmpty = true, capUs = capUs,
@@ -131,7 +134,7 @@ internal class AudioPassthrough private constructor(
                 // Advance past confirmed priming packets at open, on this thread.
                 var skipped = 0
                 while (skipped < dropPackets && extractor.advance()) skipped++
-                val empty = extractor.sampleTime < 0L
+                val empty = extractor.sampleTrackIndex < 0
                 return AudioPassthrough(
                     extractor, format, originPtsUs, expectedUs, sampleRate,
                     dropPackets = dropPackets, isEmpty = empty, capUs = capUs,

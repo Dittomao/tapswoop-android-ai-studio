@@ -423,20 +423,22 @@ internal object AacPrimingPolicy {
     /**
      * Whole priming packets to drop, given the absolute time real audio was
      * expected ([expectedUs]) and the first extractor packet's container time
-     * ([firstUs]). Returns 0 unless the delay rounds to 1..[MAX_DROP_PACKETS]
-     * packets within [TOLERANCE_SAMPLES] samples.
+     * ([firstUs]). Leading priming packets present *before* [expectedUs]
+     * (e.g. `firstUs = -21333 us`, `expectedUs = 0`). Returns 0 unless the
+     * lead rounds to 1..[MAX_DROP_PACKETS] packets within [TOLERANCE_SAMPLES]
+     * samples; audio starting after [expectedUs] never drops packets.
      */
     fun computeDropPackets(expectedUs: Long, firstUs: Long, sampleRate: Int): Int {
         require(sampleRate > 0) { "Invalid sample rate $sampleRate" }
-        val delayUs = firstUs - expectedUs
-        if (delayUs <= 0L) return 0
-        // Guard the multiplication: a delay this large is far past the drop
+        val leadUs = expectedUs - firstUs
+        if (leadUs <= 0L) return 0
+        // Guard the multiplication: a lead this large is far past the drop
         // cap, so the mirrored TS result is 0 (never drop) rather than overflow.
-        if (delayUs > Long.MAX_VALUE / sampleRate) return 0
-        val delaySamples = roundHalfUp(delayUs * sampleRate.toLong(), MICROS_PER_SECOND)
-        val packets = roundHalfUp(delaySamples, SAMPLES_PER_PACKET.toLong())
+        if (leadUs > Long.MAX_VALUE / sampleRate) return 0
+        val leadSamples = roundHalfUp(leadUs * sampleRate.toLong(), MICROS_PER_SECOND)
+        val packets = roundHalfUp(leadSamples, SAMPLES_PER_PACKET.toLong())
         if (packets !in 1L..MAX_DROP_PACKETS.toLong()) return 0
-        val residual = delaySamples - packets * SAMPLES_PER_PACKET
+        val residual = leadSamples - packets * SAMPLES_PER_PACKET
         return if (kotlin.math.abs(residual) <= TOLERANCE_SAMPLES) packets.toInt() else 0
     }
 

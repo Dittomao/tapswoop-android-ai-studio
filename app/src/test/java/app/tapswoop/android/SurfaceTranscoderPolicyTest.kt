@@ -186,31 +186,34 @@ class SurfaceTranscoderPolicyTest {
 
     @Test
     fun aacPrimingDropsOnlyConfirmedWholePackets() {
-        // 48 kHz: exact 0/1/2 packet delays drop; 3 packets is past the cap.
+        // 48 kHz: leading priming packets before expectedUs (e.g. -21333 us)
+        // drop for 1..2 whole packets; 3 packets is past the cap.
         assertEquals(0, AacPrimingPolicy.computeDropPackets(0L, 0L, 48_000))
-        assertEquals(1, AacPrimingPolicy.computeDropPackets(0L, usForSamples(1024, 48_000), 48_000))
-        assertEquals(2, AacPrimingPolicy.computeDropPackets(0L, usForSamples(2048, 48_000), 48_000))
-        assertEquals(0, AacPrimingPolicy.computeDropPackets(0L, usForSamples(3072, 48_000), 48_000))
-        // Negative delay (audio starts before expected) never drops.
-        assertEquals(0, AacPrimingPolicy.computeDropPackets(100_000L, 0L, 48_000))
-        // 44.1 kHz: one exact packet drops.
-        assertEquals(1, AacPrimingPolicy.computeDropPackets(0L, usForSamples(1024, 44_100), 44_100))
-        assertEquals(2, AacPrimingPolicy.computeDropPackets(0L, usForSamples(2048, 44_100), 44_100))
+        assertEquals(1, AacPrimingPolicy.computeDropPackets(0L, -usForSamples(1024, 48_000), 48_000))
+        assertEquals(2, AacPrimingPolicy.computeDropPackets(0L, -usForSamples(2048, 48_000), 48_000))
+        assertEquals(0, AacPrimingPolicy.computeDropPackets(0L, -usForSamples(3072, 48_000), 48_000))
+        // Non-zero expectedUs with matching negative/positive priming lead drops 1.
+        assertEquals(1, AacPrimingPolicy.computeDropPackets(100_000L, 100_000L - usForSamples(1024, 48_000), 48_000))
+        // Delayed real audio (starts after expectedUs) never drops.
+        assertEquals(0, AacPrimingPolicy.computeDropPackets(0L, 100_000L, 48_000))
+        // 44.1 kHz: one or two exact leading packets drop.
+        assertEquals(1, AacPrimingPolicy.computeDropPackets(0L, -usForSamples(1024, 44_100), 44_100))
+        assertEquals(2, AacPrimingPolicy.computeDropPackets(0L, -usForSamples(2048, 44_100), 44_100))
     }
 
     @Test
     fun aacPrimingSubPacketResidualShiftsInsteadOfDropping() {
-        // 500 samples of delay: not a whole packet, drop 0 (shift handles it).
-        assertEquals(0, AacPrimingPolicy.computeDropPackets(0L, usForSamples(500, 48_000), 48_000))
+        // 500 samples of lead: not a whole packet, drop 0 (shift handles it).
+        assertEquals(0, AacPrimingPolicy.computeDropPackets(0L, -usForSamples(500, 48_000), 48_000))
         // 600 samples: rounds to 1 packet but >16 samples off, so no drop --
         // that packet is more than 40% real audio and must be kept.
-        assertEquals(0, AacPrimingPolicy.computeDropPackets(0L, usForSamples(600, 48_000), 48_000))
+        assertEquals(0, AacPrimingPolicy.computeDropPackets(0L, -usForSamples(600, 48_000), 48_000))
         // 1030 samples: within the 16-sample tolerance of one packet, drops 1.
-        assertEquals(1, AacPrimingPolicy.computeDropPackets(0L, usForSamples(1030, 48_000), 48_000))
+        assertEquals(1, AacPrimingPolicy.computeDropPackets(0L, -usForSamples(1030, 48_000), 48_000))
         // 1008 samples is exactly 16 under one packet: still drops 1.
-        assertEquals(1, AacPrimingPolicy.computeDropPackets(0L, usForSamples(1008, 48_000), 48_000))
+        assertEquals(1, AacPrimingPolicy.computeDropPackets(0L, -usForSamples(1008, 48_000), 48_000))
         // 1007 samples is 17 under: outside tolerance, drops 0.
-        assertEquals(0, AacPrimingPolicy.computeDropPackets(0L, usForSamples(1007, 48_000), 48_000))
+        assertEquals(0, AacPrimingPolicy.computeDropPackets(0L, -usForSamples(1007, 48_000), 48_000))
     }
 
     @Test

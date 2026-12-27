@@ -107,6 +107,12 @@ initialize its per-user directory on this managed Windows host; use it rather
 than raw `adb` where a script already does. Verifiers default to
 `emulator-5554`; set `TAPSWOOP_DEVICE` for another serial.
 
+For emulator testing build the ABI-neutral debug APK with
+`.\gradlew.bat --offline -PtapswoopEmulatorX86_64=true :app:assembleDebug`;
+default debug and release/AAB stay `arm64-v8a` (Whisper captions unavailable on
+the emulator APK). The API 37 emulator has no hardware H.264 encoder, so
+`SurfaceTranscoder` v3 falls back to WebCodecs there.
+
 | Command | Proves |
 |---|---|
 | `node dev/verify-autozoom.mjs` | Four Clock taps and a swipe produce four fitted zoom regions, one per tap, 250 ms lead, 1.5× framing, a wide beat; no swipe region. `--rapid` and `--apps` add burst and cross-app checks. Refuses non-emulators. |

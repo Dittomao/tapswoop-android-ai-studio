@@ -40,6 +40,18 @@ Start-Process $emulator -ArgumentList @(
 On a low-memory host use `-no-window`; the verifiers use `adb` and a forwarded
 WebView DevTools socket, so a window is not required.
 
+The default debug/release build is `arm64-v8a` only. For the x86_64 emulator,
+build the ABI-neutral debug APK with the opt-in flag (release/AAB stay
+arm64-only; Whisper captions are unavailable in this debug APK):
+
+```powershell
+.\gradlew.bat --offline -PtapswoopEmulatorX86_64=true :app:assembleDebug
+adb -s emulator-5554 install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+The API 37 emulator exposes no hardware H.264 encoder, so exports fall back
+from `SurfaceTranscoder` to WebCodecs there.
+
 For the four-key motion gate, run `verify-autozoom.mjs` **without** flags,
 then `verify-motion-export.mjs`, then `dev/measure-zoom.py` with `--clock`
 as shown below. Do this before the rapid or cross-app tests replace the open

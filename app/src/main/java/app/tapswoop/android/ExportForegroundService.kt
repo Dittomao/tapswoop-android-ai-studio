@@ -7,7 +7,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -144,8 +146,17 @@ class ExportForegroundService : Service() {
         private const val CHANNEL_ID = "export"
         private const val NOTIFICATION_ID = 4101
 
-        /** Two hours ceiling; refreshed by stream writes while an export runs. */
+        /** Two hours ceiling for one export. */
         private const val WAKE_LOCK_MAX_MS = 2L * 60 * 60 * 1000
+
+        /**
+         * Grace period before stopping the service after every source goes
+         * idle. An export start uploads its plan and probes the native surface
+         * path before opening the fallback stream, causing brief source
+         * flips; coalescing them keeps one service start per export and avoids
+         * stopping a service whose foreground start is still pending.
+         */
+        private const val STOP_GRACE_MS = 750L
 
         private val bridgeActive = AtomicBoolean(false)
         private val streamActive = AtomicBoolean(false)
@@ -153,6 +164,12 @@ class ExportForegroundService : Service() {
 
         @Volatile
         private var active = false
+
+        /** A service start was requested and has not been stopped yet. */
+        private var serviceRequested = false
+        /** Generation token cancelling a pending delayed stop. */
+        private var stopGeneration = 0L
+        private val stopHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
 
         /**
          * Latched by [rollbackAfterTimeout] and cleared only once every
@@ -217,40 +234,61 @@ class ExportForegroundService : Service() {
             val desired = sourcesActive && !timedOut
             val previous = active
             active = desired
-            var effective = desired
+            val effective = active
             if (sourcesActive && timedOut) {
                 // Post-timeout refresh: protection has ended coherently
                 // (see rollbackAfterTimeout). Do not retry a background
                 // startForegroundService and do not re-stop the service on
                 // every refresh; just stay inactive until sources idle.
-                effective = false
                 active = false
-            } else if (desired) {
-                val started = runCatching {
-                    ContextCompat.startForegroundService(
-                        context,
-                        Intent(context, ExportForegroundService::class.java),
-                    )
-                }.onFailure {
-                    Log.w(TAG, "cannot start the export foreground service", it)
-                }.isSuccess
-                if (!started && !previous) {
-                    // No service was running: do not leave the renderer
-                    // believing it is protected when no start was scheduled.
-                    // When a service was already active, a failed refresh
-                    // start must not stop it or drop its protection.
-                    effective = false
-                    active = false
-                    runCatching {
-                        context.stopService(Intent(context, ExportForegroundService::class.java))
-                    }.onFailure { Log.w(TAG, "cannot stop the export foreground service", it) }
+            } else if (effective) {
+                // Cancel a pending idle stop: the export is active again.
+                stopGeneration++
+                if (!serviceRequested) {
+                    val started = runCatching {
+                        ContextCompat.startForegroundService(
+                            context,
+                            Intent(context, ExportForegroundService::class.java),
+                        )
+                    }.onFailure {
+                        Log.w(TAG, "cannot start the export foreground service", it)
+                    }.isSuccess
+                    if (started) {
+                        serviceRequested = true
+                    } else if (!previous) {
+                        // No service was running: do not leave the renderer
+                        // believing it is protected when no start was scheduled.
+                        // When a service was already active, a failed refresh
+                        // start must not stop it or drop its protection.
+                        active = false
+                        runCatching {
+                            context.stopService(Intent(context, ExportForegroundService::class.java))
+                        }.onFailure { Log.w(TAG, "cannot stop the export foreground service", it) }
+                    }
                 }
-            } else {
-                runCatching {
-                    context.stopService(Intent(context, ExportForegroundService::class.java))
-                }.onFailure { Log.w(TAG, "cannot stop the export foreground service", it) }
+            } else if (serviceRequested) {
+                scheduleStopLocked(context.applicationContext)
             }
-            if (effective != previous) notifyActive(effective)
+            if (active != previous) notifyActive(active)
+        }
+
+        /** Must be called with the companion lock held. */
+        private fun scheduleStopLocked(context: Context) {
+            val generation = ++stopGeneration
+            stopHandler.postDelayed({
+                stopIfIdle(context, generation)
+            }, STOP_GRACE_MS)
+        }
+
+        @Synchronized
+        private fun stopIfIdle(context: Context, generation: Long) {
+            if (!serviceRequested || generation != stopGeneration) return
+            val sourcesActive = bridgeActive.get() || streamActive.get() || surfaceActive.get()
+            if (sourcesActive) return
+            serviceRequested = false
+            runCatching {
+                context.stopService(Intent(context, ExportForegroundService::class.java))
+            }.onFailure { Log.w(TAG, "cannot stop the export foreground service", it) }
         }
 
         /**
@@ -262,6 +300,8 @@ class ExportForegroundService : Service() {
          */
         @Synchronized
         private fun rollbackActive() {
+            serviceRequested = false
+            stopGeneration++
             val previous = active
             active = false
             if (previous) notifyActive(false)
@@ -283,6 +323,8 @@ class ExportForegroundService : Service() {
             bridgeActive.set(false)
             streamActive.set(false)
             surfaceActive.set(false)
+            serviceRequested = false
+            stopGeneration++
             timedOut = true
             val previous = active
             active = false
