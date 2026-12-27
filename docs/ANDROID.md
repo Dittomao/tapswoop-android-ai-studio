@@ -1786,3 +1786,20 @@ the recent-login Google picker waits for the user.
   30 s export, no crash; JVM `416/416`; `lintDebug` `0` errors / `71` warnings.
   `dev/verification/v3-emulator/run.mjs` is the ignored emulator copy of the v3
   battery (reusing `v3-nord5/fixtures`).
+
+## Home header account menu fix (2026-12-28)
+
+- The account button beside Settings went missing on the Cut Room Home header
+  at phone widths. The narrow-editor rules in
+  `EditorSidebar.mobile.css` hid `[aria-label="TapSwoop account"]`,
+  `.button--secondary` and `[aria-label="Feedback"]` on every
+  `.app-frame-header`, which also matched `.cut-home-header`. They are now
+  scoped to `.app-frame-header.editor-header`, keeping the editor header clean
+  while the Home account button (avatar/menu when signed in, sign-in button
+  when signed out) stays beside Settings. `scripts/update-exporter.mjs` applies
+  the same selector change to the packaged `EditorWindow-*.css` (and
+  `patches/tapswoop-android.patch` keeps the upstream source in sync).
+- Verified on the Nord 5 debug WebView: `[aria-label="TapSwoop account"]` is
+  `display: flex`, 48x48 at `x=252` next to Settings, and clicking opens the
+  sign-in dialog/account menu. Release APK contains the scoped CSS rule and
+  cold-launched cleanly after installing over the previous release.

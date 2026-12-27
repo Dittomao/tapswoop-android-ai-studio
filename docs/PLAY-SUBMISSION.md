@@ -95,22 +95,28 @@ Nord 5 on 2026-12-25 (opens Privacy Policy in Chrome).
   `1080×1350`/`720×900`, opt-in `x86_64` debug flag, original
   `emerald-nebula.jpg` + optimized wallpapers):**
   - Upload target: `app/build/outputs/bundle/release/app-release.aab`
-    (`22,381,537` bytes, SHA-256
-    `CE9F0D92F5227114A481331D62B6F2194E0170BA5FB2988D672D0D0A1E8475E7`)
+    (`22,381,381` bytes, SHA-256
+    `0F06304C4D534111DE54E164F7A82FC48399A2DF7C2833BF50E4EF81BA049588`)
   - Local test APK: `app/build/outputs/apk/release/app-release.apk`
-    (`25,992,248` bytes, SHA-256
-    `53ABA2F6DC40CFA6D3AD7514F60EBCC8D48F7D88E74BD59C671E0BB46CBE5756`)
+    (`25,992,180` bytes, SHA-256
+    `F7F9625D5C699132A5A276F05D45775DF270E219693539B6769D62B6602958D4`)
   - Built with `.\gradlew.bat --offline :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease :app:bundleRelease`
     (`BUILD SUCCESSFUL`; `update-exporter.mjs --check` OK, bridge `53/53`,
     parity `--strict` `137/208`, `tsc --noEmit` clean, focused Vitest
     `219/219` across 8 files incl. `androidSurfaceExport`, JVM `416/416`,
-    `lintDebug` `0` errors / `71` warnings, patch `8,577,660` B `CR: 0`
+    `lintDebug` `0` errors / `63` warnings, patch `CR: 0`
     `REVERSE_CHECK_OK`; `apksigner` v2 Verifies; `jarsigner -verify`:
     `jar verified.`). Live Nord 5 (`b4ba93a8`) debug re-verify:
     `3a-v30-editlist` PASS (`1,800` frames, `1,407/1,408` AAC packets,
     `mediacodec`/`c2.qti.avc.encoder`, 440 Hz present, `30.23 s` wall) and
     `3c-negpts` PASS (`360` frames, `282` AAC packets, onset `1.0 s` vs
     `1.0 s` source, `mediacodec`); emulator WebCodecs fallback also passed.
+  - Home header account fix (2026-12-28): the narrow-editor hide rule now
+    targets `.app-frame-header.editor-header`, so the Cut Room Home header keeps
+    its account button beside Settings at phone widths while the editor header
+    still drops desktop-only controls. Verified in the packaged WebView DOM
+    (`[aria-label="TapSwoop account"]` `display: flex`, 48×48 at `x=252`,
+    clicking opens sign-in/account menu).
 - Supersedes earlier 2026-12-27 (`975D11EE…4E70` / `B43CE44F…3C89`,
   `18E700B9…44D0` / `D35FE649…BABB`, `30F503BC…0C72` / `DD598654…9162`,
   `BD5D2AF6…174` / `BCA50AA4…5E76`) and 2026-12-26

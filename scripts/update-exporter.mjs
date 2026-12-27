@@ -27,13 +27,13 @@ function replaceOnce(source, before, after) {
 	return source.replace(before, () => after);
 }
 
-const editorPath = bundle("EditorWindow"), exporterPath = bundle("modernVideoExporter"), editorCssPath = bundleCss("editor"), popoverPath = bundle("popover"), finalizationPath = bundle("finalizationTimeout"), recorderPath = bundle("recorder");
+const editorPath = bundle("EditorWindow"), exporterPath = bundle("modernVideoExporter"), editorCssPath = bundleCss("editor"), windowCssPath = bundleCss("EditorWindow"), popoverPath = bundle("popover"), finalizationPath = bundle("finalizationTimeout"), recorderPath = bundle("recorder");
 function bundleCss(prefix) {
 	const names = readdirSync(assets).filter(f => f.startsWith(prefix + "-") && f.endsWith(".css"));
 	assert.equal(names.length, 1, "Recheck " + prefix + " css");
 	return new URL(names[0], assets);
 }
-let editor = read(editorPath), exporter = read(exporterPath), editorCss = read(editorCssPath), popover = read(popoverPath), finalization = read(finalizationPath), recorder = read(recorderPath);
+let editor = read(editorPath), exporter = read(exporterPath), editorCss = read(editorCssPath), windowCss = read(windowCssPath), popover = read(popoverPath), finalization = read(finalizationPath), recorder = read(recorderPath);
 const pattern = /"KGZ1bmN0aW9u[A-Za-z0-9+/=]+"/g;
 const original = read(new URL("node_modules/web-demuxer/dist/web-demuxer.js", upstream));
 const worker = patchDemuxWorker(original).match(pattern)[0];
@@ -76,6 +76,13 @@ const cssMarkerV3 = "/* ts-export-polish-v3 */";
 if (!editorCss.includes(cssMarkerV3)) {
 	editorCss += `\n${cssMarkerV3}\n.cut-project-row{content-visibility:auto;contain-intrinsic-size:auto 74px}\n`;
 }
+// Scope the narrow-editor hide rules to EditorHeader; the Cut Room Home
+// header also uses .app-frame-header and keeps its account menu beside Settings.
+windowCss = replaceOnce(
+	windowCss,
+	'.app-frame-header [aria-label="TapSwoop account"],.app-frame-header .button--secondary,.app-frame-header [aria-label=Feedback]{display:none}',
+	'.app-frame-header.editor-header [aria-label="TapSwoop account"],.app-frame-header.editor-header .button--secondary,.app-frame-header.editor-header [aria-label=Feedback]{display:none}',
+);
 
 // Wave A1: shared preview decode priority helper (idempotent bootstrap).
 const decodePrioMarker = "globalThis.__tsDecodePrio=";
@@ -266,7 +273,7 @@ const compiled = buildSync({
 	write: false, bundle: true, format: "esm", minify: true, target: "chrome130", metafile: true,
 });
 assert.equal(Object.keys(compiled.metafile.inputs).length, 1, "Unexpected runtime dependency");
-for (const [path, code] of [[editorPath, editor], [editorCssPath, editorCss], [popoverPath, popover], [finalizationPath, finalization], [exporterPath, exporter], [recorderPath, recorder],
+for (const [path, code] of [[editorPath, editor], [editorCssPath, editorCss], [windowCssPath, windowCss], [popoverPath, popover], [finalizationPath, finalization], [exporterPath, exporter], [recorderPath, recorder],
 	[new URL("androidSurfaceExport.js", assets), compiled.outputFiles[0].text]]) {
 	if (check) assert(read(path) === code, "Stale exporter " + path);
 	else writeFileSync(path, code);

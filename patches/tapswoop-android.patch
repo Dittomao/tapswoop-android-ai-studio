@@ -120154,10 +120154,10 @@ index d2145ba..3ab5991 100644
  }
 diff --git a/src/components/video-editor/layout/EditorSidebar.mobile.css b/src/components/video-editor/layout/EditorSidebar.mobile.css
 new file mode 100644
-index 0000000..2958d0a
+index 0000000..5431fa0
 --- /dev/null
 +++ b/src/components/video-editor/layout/EditorSidebar.mobile.css
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,127 @@
 +/*
 + * Phone layout for the editor shell.
 + *
@@ -120269,15 +120269,18 @@ index 0000000..2958d0a
 +		gap: 6px;
 +	}
 +
-+	.app-frame-header [aria-label="TapSwoop account"] {
++	/* Only the editor header drops desktop-only actions at phone width;
++	   the Cut Room Home header also uses .app-frame-header and keeps its
++	   account menu beside Settings. */
++	.app-frame-header.editor-header [aria-label="TapSwoop account"] {
 +		display: none;
 +	}
 +
-+	.app-frame-header .button--secondary {
++	.app-frame-header.editor-header .button--secondary {
 +		display: none;
 +	}
 +
-+	.app-frame-header [aria-label="Feedback"] {
++	.app-frame-header.editor-header [aria-label="Feedback"] {
 +		display: none;
 +	}
 +}
