@@ -1803,3 +1803,63 @@ the recent-login Google picker waits for the user.
   `display: flex`, 48x48 at `x=252` next to Settings, and clicking opens the
   sign-in dialog/account menu. Release APK contains the scoped CSS rule and
   cold-launched cleanly after installing over the previous release.
+
+## Release camera and TalkBack verification (2026-12-28)
+
+- Signed release `app.tapswoop.android` on Nord 5 (`b4ba93a8`, Android 16),
+  not debuggable (no WebView CDP / `run-as`), driven through adb input,
+  UIAutomator dumps and the app's own logcat.
+- **Camera track (Mode A, separate `<take>-webcam.mp4`)**: Home -> New
+  recording -> Front camera on (camera permission granted; "Camera visible
+  while recording" off; 360x360 setup preview bubble present). The take ran
+  `capture started 1080x2378 (encode 872x1920) @ 480 (microphone=false
+  systemAudio=true)`; only the 276x144 HUD overlay window was present during
+  capture (preview hidden). HUD panel Pause -> `capture paused`, Resume ->
+  `capture resumed (segment 1)`, Stop ->
+  `joining 2 segment(s) onto dominant canvas 872x1920`,
+  `camera sidecar: offset=2031ms shape=circle
+  webcam=recording-20261228-022924-webcam.mp4`,
+  `recording written ... (13,562,579 bytes)`. The editor loaded project
+  `20261228-022931-ec91c0` (25.9 s) and Look -> Webcam showed the camera
+  source (`Remove from project`).
+- **HUD stop does not foreground the app**: every HUD stop on the release
+  build logged `TapSwoop: cannot bring the task forward: Attempt to invoke
+  virtual method 'android.content.ComponentName android.content.Intent.getComponent()'
+  on a null object reference`, then `recording already adopted; skipping
+  duplicate handoff`. The task stays behind the launcher (one TalkBack run
+  ended with NotificationShade in front) until the user opens the "Recording
+  saved" notification or relaunches TapSwoop; the editor already holds the
+  adopted take. The failure is caught; the saved notification is the
+  documented fallback.
+- **TalkBack traversal** (`com.google.android.marvin.talkback/.TalkBackService`
+  enabled; training skipped; notification permission granted):
+  - With TalkBack bound, the Sileo setup WebView exposes its inner controls to
+    accessibility (previously UIAutomator saw only the WebView node): compact
+    live region `Recorder options collapsed.` and button `Ready to record,
+    expand controls`; explore-by-touch + double-tap expanded it to live region
+    `Recorder options expanded.`, button `Ready to record, minimize controls`,
+    switches `Microphone`, `Device audio`, `Front camera`, `Keep camera
+    visible while recording (included in screen video)`, plus `Turn on`,
+    `Privacy Policy`, `New recording`, `Cancel`. Single-tap explore on the
+    header and swipe-right traversal triggered Google TTS playback; explore +
+    double-tap toggled Microphone `Mic off -> Mic on -> Mic off`.
+  - Started a take from the overlay's `New recording` button via explore +
+    double-tap (TTS playback; `Cast` dialog double-tapped). The in-take HUD
+    (`HalogenTimerView`, 276x144) answered single-tap explore with TTS
+    playback and opened its native controls panel (Pause/Stop/Hide) on
+    double-tap; explore + double-tap on Pause/Resume/Stop logged `capture
+    paused`, `capture resumed (segment 2)`, then `joining 3 segment(s)`,
+    `camera sidecar: offset=2586ms shape=circle
+    webcam=recording-20261228-023911-webcam.mp4`,
+    `recording written ... (23,974,518 bytes)`, and the editor loaded the
+    46.1 s take.
+  - UIAutomator dumps omit the system-overlay HUD window/buttons, so HUD
+    accessibility evidence is TTS playback plus control effects/logs; the
+    timer label/state strings are in `HalogenTimerView.accessibilityLabel()`
+    and `SileoOverlay` state descriptions. WebView ARIA switches appear in
+    UIAutomator as `android.widget.Switch` with `checkable=false/checked=false`
+    even when the adjacent text says on; TalkBack's spoken state was not
+    audio-captured.
+  - Restored accessibility settings afterwards
+    (`enabled_accessibility_services=null`, `accessibility_enabled=0`) and
+    deleted the test projects/recordings. No application code changed.

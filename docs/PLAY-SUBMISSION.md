@@ -117,6 +117,18 @@ Nord 5 on 2026-12-25 (opens Privacy Policy in Chrome).
     still drops desktop-only controls. Verified in the packaged WebView DOM
     (`[aria-label="TapSwoop account"]` `display: flex`, 48×48 at `x=252`,
     clicking opens sign-in/account menu).
+  - Release-build QA (2026-12-28, Nord 5 signed release, no code change):
+    camera-track take with HUD Pause/Resume/Stop passed (`joining 2
+    segment(s)`, `camera sidecar: offset=2031ms shape=circle
+    webcam=recording-20261228-022924-webcam.mp4`, 13,562,579 bytes) and editor
+    Webcam panel showed the source; TalkBack traversal passed on the Sileo
+    setup (live regions, switches, explore/double-tap, TTS playback, Microphone
+    off→on→off) and in-take HUD (Pause/Resume/Stop via TalkBack, TTS playback,
+    `capture paused`/`capture resumed`, camera sidecar + 23,974,518-byte take).
+    HUD stop left the launcher in front on this device (`cannot bring the task
+    forward` NPE; saved-notification fallback; take already adopted). Test
+    projects/recordings deleted; accessibility settings restored. AAB/APK
+    hashes above still apply.
 - Supersedes earlier 2026-12-27 (`975D11EE…4E70` / `B43CE44F…3C89`,
   `18E700B9…44D0` / `D35FE649…BABB`, `30F503BC…0C72` / `DD598654…9162`,
   `BD5D2AF6…174` / `BCA50AA4…5E76`) and 2026-12-26
