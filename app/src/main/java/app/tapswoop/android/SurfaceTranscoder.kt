@@ -10,14 +10,14 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.io.EOFException
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.channels.FileChannel
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -29,7 +29,8 @@ private const val MAX_AUDIO_SAMPLE_BYTES = 16L * 1024 * 1024
 private const val MAX_VIDEO_SAMPLE_BYTES = 32 * 1024 * 1024
 private const val POLL_TIMEOUT_US = 10_000L
 private const val STALL_TIMEOUT_MS = 30_000L
-private const val SPOOL_BUFFER_BYTES = 1 shl 20
+private const val SPOOL_HEADER_BYTES = 16
+private const val SPOOL_INITIAL_BODY_BYTES = 512 * 1024
 private const val LEGACY_OUTPUT_BUFFERS_CHANGED = -3 // Deprecated MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED
 private const val KEY_ALLOW_FRAME_DROP = "allow-frame-drop" // API 29; constant added in API 31
 private const val KEY_HDR_STATIC_INFO = "hdr-static-info"
@@ -56,9 +57,14 @@ internal object SurfaceTranscoder {
         destination: File,
         plan: SurfacePlan,
         cancelled: () -> Boolean,
+        preparedAudio: File? = null,
+        chunk0Share: Double = SurfaceTranscoderPolicy.DEFAULT_CHUNK0_SHARE,
         progress: (Int) -> Unit,
     ): String {
         require(source.isFile && source.canonicalFile != destination.canonicalFile)
+        require(!plan.hasSourceMap || !plan.audio || preparedAudio != null) {
+            "Trimmed surface export with audio requires a prepared audio file"
+        }
         ensureNotCancelled(cancelled)
 
         val encoderSpec = selectEncoderSpec(plan)
@@ -71,12 +77,20 @@ internal object SurfaceTranscoder {
             fps = plan.fps,
             keyIntervalFrames = plan.keyInterval,
             maxChunks = if (canParallel) 2 else 1,
+            chunk0Share = chunk0Share,
         )
         if (chunks.size == 2) {
             try {
-                return runParallelTwoChunk(source, destination, plan, encoderSpec, chunks, cancelled, progress)
+                return runParallelTwoChunk(
+                    source, destination, plan, encoderSpec, chunks, preparedAudio, cancelled, progress,
+                )
             } catch (error: CancellationException) {
-                throw error
+                // Chunk 1 failures raise siblingFailed, which makes chunk 0 throw
+                // CancellationException; only treat it as user cancel if cancelled() is true.
+                if (cancelled()) throw error
+                Log.w(TAG, "Parallel 2-chunk export aborted internally; retrying single chunk", error)
+                if (destination.exists()) destination.delete()
+                progress(0)
             } catch (error: Throwable) {
                 if (cancelled()) throw CancellationException("Surface export cancelled")
                 Log.w(TAG, "Parallel 2-chunk export unavailable; retrying single chunk", error)
@@ -84,20 +98,29 @@ internal object SurfaceTranscoder {
                 progress(0)
             }
         }
-        return runSingleChunk(source, destination, plan, encoderSpec, cancelled, progress)
+        return runSingleChunk(source, destination, plan, encoderSpec, preparedAudio, cancelled, progress)
     }
+
+    private fun openAudio(source: File, plan: SurfacePlan, preparedAudio: File?): EncodedAudioSource? =
+        when {
+            !plan.audio -> null
+            preparedAudio != null -> AudioPassthrough.open(preparedAudio, 0L)
+            else -> AudioPassthrough.open(source, plan.audioDelayUs)
+        }
 
     private fun runSingleChunk(
         source: File,
         destination: File,
         plan: SurfacePlan,
         encoderSpec: EncoderSpec,
+        preparedAudio: File?,
         cancelled: () -> Boolean,
         progress: (Int) -> Unit,
     ): String {
         val startedMs = SystemClock.elapsedRealtime()
+        val originPtsUs = probeOriginPtsUs(source, plan)
         var videoExtractor: MediaExtractor? = null
-        var audio: AudioPassthrough? = null
+        var audio: EncodedAudioSource? = null
         var encoder: HardwareEncoder? = null
         var compositor: SurfaceCompositor? = null
         var decoder: MediaCodec? = null
@@ -109,7 +132,7 @@ internal object SurfaceTranscoder {
             val videoTrack = findVideoTrack(extractor, plan)
             extractor.selectTrack(videoTrack)
             val inputFormat = extractor.getTrackFormat(videoTrack)
-            audio = if (plan.audio) AudioPassthrough.open(source, plan.audioDelayUs) else null
+            audio = openAudio(source, plan, preparedAudio)
             ensureNotCancelled(cancelled)
 
             val createdEncoder = createEncoder(encoderSpec, plan)
@@ -130,14 +153,14 @@ internal object SurfaceTranscoder {
                 label = "single",
                 plan = plan,
                 range = SurfaceTranscoderPolicy.ChunkRange(0, plan.frameCount),
-                originPtsUs = 0L,
+                originPtsUs = originPtsUs,
                 videoExtractor = extractor,
                 encoder = createdEncoder.codec,
                 decoder = createdDecoder,
                 compositor = createdCompositor,
                 sink = sink,
                 cancelled = cancelled,
-                onFrame = progress,
+                onFrame = { done -> progress(minOf(plan.frameCount - 1, done)) },
             ).execute()
             sink.finish { ensureNotCancelled(cancelled) }
             createdMuxer.stop()
@@ -147,11 +170,12 @@ internal object SurfaceTranscoder {
             val totalMs = (SystemClock.elapsedRealtime() - startedMs).coerceAtLeast(1L)
             Log.i(
                 TAG,
-                "single done: ${plan.frameCount}f ${plan.width}x${plan.height} ${totalMs}ms " +
+                "single done: ${plan.frameCount}f v${plan.version} pieces=${plan.pieceStarts.size} " +
+                    "${plan.width}x${plan.height} ${totalMs}ms " +
                     "(${plan.frameCount * 1000 / totalMs} fps) enc=${createdEncoder.name} " +
                     "ll=${createdEncoder.lowLatency} opRate=${createdEncoder.operatingRate} " +
                     "prio=${createdEncoder.priority} ipf=${createdEncoder.iFrameIntervalSec}s " +
-                    "decodeWait=${stats.decodeWaitMs}ms draw=${stats.drawMs}ms " +
+                    "seek=${stats.seekWarmupMs}ms decodeWait=${stats.decodeWaitMs}ms draw=${stats.drawMs}ms " +
                     "drain=${stats.drainMs}ms sink=${stats.sinkMs}ms",
             )
             return createdEncoder.name
@@ -174,6 +198,7 @@ internal object SurfaceTranscoder {
         plan: SurfacePlan,
         encoderSpec: EncoderSpec,
         chunks: List<SurfaceTranscoderPolicy.ChunkRange>,
+        preparedAudio: File?,
         cancelled: () -> Boolean,
         progress: (Int) -> Unit,
     ): String {
@@ -185,9 +210,11 @@ internal object SurfaceTranscoder {
         val combinedCancelled = { cancelled() || siblingFailed.get() }
         val chunk0Frames = AtomicInteger(0)
         val chunk1Frames = AtomicInteger(0)
-        val reportCombined = { progress(chunk0Frames.get() + chunk1Frames.get()) }
+        // Keep reported frame below totalFrames until status.done so progress
+        // does not appear stalled at 100% during thread join and spool merge.
+        val reportCombined = { progress(minOf(plan.frameCount - 1, chunk0Frames.get() + chunk1Frames.get())) }
 
-        // Determine the true first video PTS before seeking chunk 1.
+        // Determine the true first video PTS before seeking either chunk.
         val originPtsUs = probeOriginPtsUs(source, plan)
         var chunk1Error: Throwable? = null
         var chunk1Format: MediaFormat? = null
@@ -206,18 +233,12 @@ internal object SurfaceTranscoder {
                 val videoTrack = findVideoTrack(extractor, plan)
                 extractor.selectTrack(videoTrack)
                 val inputFormat = extractor.getTrackFormat(videoTrack)
-                val startPtsUs = SurfaceTranscoderPolicy.framePtsUs(chunk1.startFrame, plan.fps)
-                extractor.seekTo(originPtsUs + startPtsUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-                val landedUs = extractor.sampleTime
-                if (landedUs < 0L || landedUs > originPtsUs + startPtsUs + 500_000L / plan.fps) {
-                    throw IllegalStateException("Seek landed past chunk boundary ($landedUs > ${originPtsUs + startPtsUs})")
-                }
                 val createdEncoder = createEncoder(encoderSpec, plan)
                 encoder = createdEncoder
                 chunk1Name = createdEncoder.name
                 val createdCompositor = SurfaceCompositor(createdEncoder.surface, plan)
                 compositor = createdCompositor
-                createdCompositor.seekToFrame(chunk1.startFrame)
+                compositor.seekToFrame(chunk1.startFrame)
                 val createdDecoder = createDecoder(inputFormat, createdCompositor.decoderSurface)
                 decoder = createdDecoder
                 val createdSpool = SpoolSink(spoolFile, chunk1.startFrame, plan.fps)
@@ -245,6 +266,7 @@ internal object SurfaceTranscoder {
             } catch (error: Throwable) {
                 chunk1Error = error
                 siblingFailed.set(true)
+                if (!cancelled()) Log.w(TAG, "Chunk 1 failed; aborting parallel pass", error)
             } finally {
                 runCatching { spool?.close() }
                 runCatching { decoder?.stop() }
@@ -258,7 +280,7 @@ internal object SurfaceTranscoder {
         }, "tapswoop-export-chunk1")
 
         var videoExtractor: MediaExtractor? = null
-        var audio: AudioPassthrough? = null
+        var audio: EncodedAudioSource? = null
         var encoder: HardwareEncoder? = null
         var compositor: SurfaceCompositor? = null
         var decoder: MediaCodec? = null
@@ -271,7 +293,7 @@ internal object SurfaceTranscoder {
             val videoTrack = findVideoTrack(extractor, plan)
             extractor.selectTrack(videoTrack)
             val inputFormat = extractor.getTrackFormat(videoTrack)
-            audio = if (plan.audio) AudioPassthrough.open(source, plan.audioDelayUs) else null
+            audio = openAudio(source, plan, preparedAudio)
             ensureNotCancelled(cancelled)
 
             val createdEncoder = createEncoder(encoderSpec, plan)
@@ -338,11 +360,12 @@ internal object SurfaceTranscoder {
             val totalMs = (SystemClock.elapsedRealtime() - startedMs).coerceAtLeast(1L)
             Log.i(
                 TAG,
-                "2-chunk done: ${plan.frameCount}f split=${chunk1.startFrame} ${plan.width}x${plan.height} " +
+                "2-chunk done: ${plan.frameCount}f v${plan.version} pieces=${plan.pieceStarts.size} " +
+                    "split=${chunk1.startFrame}/${plan.frameCount} ${plan.width}x${plan.height} " +
                     "${totalMs}ms (${plan.frameCount * 1000 / totalMs} fps) enc=${createdEncoder.name}/$chunk1Name " +
                     "ll=${createdEncoder.lowLatency} opRate=${createdEncoder.operatingRate} " +
                     "prio=${createdEncoder.priority} ipf=${createdEncoder.iFrameIntervalSec}s merge=${mergeMs}ms " +
-                    "c0(dec=${chunk0Stats.decodeWaitMs} draw=${chunk0Stats.drawMs} drain=${chunk0Stats.drainMs}) " +
+                    "c0(seek=${chunk0Stats.seekWarmupMs} dec=${chunk0Stats.decodeWaitMs} draw=${chunk0Stats.drawMs} drain=${chunk0Stats.drainMs}) " +
                     "c1(seek=${chunk1Stats?.seekWarmupMs} dec=${chunk1Stats?.decodeWaitMs} draw=${chunk1Stats?.drawMs} drain=${chunk1Stats?.drainMs})",
             )
             return createdEncoder.name
@@ -372,31 +395,32 @@ internal object SurfaceTranscoder {
         checkActive: () -> Unit,
     ): Int {
         val info = MediaCodec.BufferInfo()
-        var buffer = ByteBuffer.allocateDirect(512 * 1024)
+        val header = ByteBuffer.allocateDirect(SPOOL_HEADER_BYTES).order(ByteOrder.BIG_ENDIAN)
+        var body = ByteBuffer.allocateDirect(SPOOL_INITIAL_BODY_BYTES)
         var written = 0
-        DataInputStream(BufferedInputStream(spoolFile.inputStream(), SPOOL_BUFFER_BYTES)).use { input ->
+        FileInputStream(spoolFile).channel.use { channel ->
             while (true) {
-                val size = try {
-                    input.readInt()
-                } catch (_: EOFException) {
-                    break
-                }
-                val localPtsUs = input.readLong()
-                val flags = input.readInt()
+                header.clear()
+                if (!readFully(channel, header, allowEofAtStart = true)) break
+                header.flip()
+                val size = header.int
+                val localPtsUs = header.long
+                val flags = header.int
                 if (size !in 1..MAX_VIDEO_SAMPLE_BYTES) {
                     throw IllegalStateException("Invalid spooled video sample size $size")
                 }
                 if (written == 0 && (flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) == 0) {
                     throw IllegalStateException("Chunk 1 did not start on an IDR keyframe")
                 }
-                if (size > buffer.capacity()) {
-                    buffer = ByteBuffer.allocateDirect(size)
+                if (size > body.capacity()) {
+                    var nextCap = body.capacity()
+                    while (nextCap < size) nextCap = minOf(MAX_VIDEO_SAMPLE_BYTES, nextCap * 2)
+                    body = ByteBuffer.allocateDirect(nextCap)
                 }
-                val bytes = ByteArray(size)
-                input.readFully(bytes)
-                buffer.clear()
-                buffer.put(bytes)
-                buffer.flip()
+                body.clear()
+                body.limit(size)
+                readFully(channel, body, allowEofAtStart = false)
+                body.flip()
                 val expectedPtsUs = SurfaceTranscoderPolicy.framePtsUs(range.startFrame + written, fps)
                 val expectedLocalUs = SurfaceTranscoderPolicy.framePtsUs(written, fps)
                 if (kotlin.math.abs(localPtsUs - expectedLocalUs) > 1L) {
@@ -404,11 +428,23 @@ internal object SurfaceTranscoder {
                 }
                 checkActive()
                 info.set(0, size, expectedPtsUs, flags)
-                sink.writeSample(buffer, info, expectedPtsUs, checkActive)
+                sink.writeSample(body, info, expectedPtsUs, checkActive)
                 written++
             }
         }
         return written
+    }
+
+    private fun readFully(channel: FileChannel, buffer: ByteBuffer, allowEofAtStart: Boolean): Boolean {
+        val startRemaining = buffer.remaining()
+        while (buffer.hasRemaining()) {
+            val read = channel.read(buffer)
+            if (read < 0) {
+                if (allowEofAtStart && buffer.remaining() == startRemaining) return false
+                throw EOFException("Truncated chunk 1 spool")
+            }
+        }
+        return true
     }
 
     private fun verifyCompatibleFormats(first: MediaFormat, second: MediaFormat, plan: SurfacePlan) {
@@ -452,7 +488,7 @@ internal object SurfaceTranscoder {
             extractor.selectTrack(track)
             var minPts = Long.MAX_VALUE
             var seen = 0
-            while (seen < 16) {
+            while (seen < 32) {
                 val t = extractor.sampleTime
                 if (t < 0L) break
                 if (t < minPts) minPts = t
@@ -590,12 +626,21 @@ internal object SurfaceTranscoder {
         // Try fastest quality-neutral QTI config first (verified 0.9996 SSIM /
         // 56.4 dB vs default on SM8635, ~1.9x single and ~3.2x 2-chunk speedup),
         // then relax optional hints cleanly on drivers that reject them.
-        data class Attempt(val lowLatency: Boolean, val opRate: Int?, val priority: Int?, val maxBFrames: Boolean)
+        data class Attempt(
+            val lowLatency: Boolean,
+            val opRate: Int?,
+            val priority: Int?,
+            val maxBFrames: Boolean,
+            val noFrameDrop: Boolean,
+        )
         val attempts = buildList {
-            if (supportsVendorLowLatency) add(Attempt(lowLatency = true, opRate = safeOpRate, priority = 0, maxBFrames = true))
-            add(Attempt(lowLatency = false, opRate = safeOpRate, priority = 0, maxBFrames = true))
-            add(Attempt(lowLatency = false, opRate = null, priority = 1, maxBFrames = true))
-            add(Attempt(lowLatency = false, opRate = null, priority = null, maxBFrames = false))
+            if (supportsVendorLowLatency) {
+                add(Attempt(lowLatency = true, opRate = safeOpRate, priority = 0, maxBFrames = true, noFrameDrop = true))
+            }
+            add(Attempt(lowLatency = false, opRate = safeOpRate, priority = 0, maxBFrames = true, noFrameDrop = true))
+            add(Attempt(lowLatency = false, opRate = safeOpRate, priority = 0, maxBFrames = true, noFrameDrop = false))
+            add(Attempt(lowLatency = false, opRate = null, priority = 1, maxBFrames = true, noFrameDrop = false))
+            add(Attempt(lowLatency = false, opRate = null, priority = null, maxBFrames = false, noFrameDrop = false))
         }
         var lastError: Throwable? = null
         for (attempt in attempts) {
@@ -614,6 +659,7 @@ internal object SurfaceTranscoder {
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameSec)
                     setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
                     setInteger(MediaFormat.KEY_LEVEL, spec.level)
+                    if (attempt.noFrameDrop) setInteger(KEY_ALLOW_FRAME_DROP, 0)
                     if (attempt.maxBFrames) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
                     attempt.opRate?.let { setInteger(MediaFormat.KEY_OPERATING_RATE, it) }
                     attempt.priority?.let { setInteger(MediaFormat.KEY_PRIORITY, it) }
@@ -696,9 +742,14 @@ private interface EncodedVideoSink {
     fun writeSample(buffer: ByteBuffer, info: MediaCodec.BufferInfo, expectedPtsUs: Long, checkActive: () -> Unit)
 }
 
+private interface EncodedAudioSource : AutoCloseable {
+    val format: MediaFormat
+    fun writeDue(muxer: MediaMuxer, track: Int, throughUs: Long, checkActive: () -> Unit)
+}
+
 private class MuxerSink(
     private val muxer: MediaMuxer,
-    private val audio: AudioPassthrough?,
+    private val audio: EncodedAudioSource?,
     private val audioTrack: Int,
     private val fps: Int,
 ) : EncodedVideoSink {
@@ -737,14 +788,14 @@ private class MuxerSink(
 }
 
 private class SpoolSink(
-    private val file: File,
+    file: File,
     private val startFrame: Int,
     private val fps: Int,
 ) : EncodedVideoSink, AutoCloseable {
     var encoderFormat: MediaFormat? = null
         private set
-    private var out: DataOutputStream? = DataOutputStream(BufferedOutputStream(file.outputStream(), SPOOL_BUFFER_BYTES))
-    private var scratch = ByteArray(256 * 1024)
+    private var channel: FileChannel? = FileOutputStream(file).channel
+    private val header = ByteBuffer.allocateDirect(SPOOL_HEADER_BYTES).order(ByteOrder.BIG_ENDIAN)
 
     override fun onFormat(format: MediaFormat) {
         if (encoderFormat != null) throw IllegalStateException("Chunk 1 encoder format changed twice")
@@ -757,25 +808,31 @@ private class SpoolSink(
         expectedPtsUs: Long,
         checkActive: () -> Unit,
     ) {
-        val stream = out ?: throw IllegalStateException("Spool sink closed")
+        val out = channel ?: throw IllegalStateException("Spool sink closed")
         val size = info.size
         if (size !in 1..MAX_VIDEO_SAMPLE_BYTES) {
             throw IllegalStateException("Invalid encoded video sample size $size")
         }
-        if (size > scratch.size) scratch = ByteArray(size)
-        buffer.get(scratch, 0, size)
         val localPtsUs = expectedPtsUs - SurfaceTranscoderPolicy.framePtsUs(startFrame, fps)
-        stream.writeInt(size)
-        stream.writeLong(localPtsUs)
-        stream.writeInt(info.flags)
-        stream.write(scratch, 0, size)
+        header.clear()
+        header.putInt(size)
+        header.putLong(localPtsUs)
+        header.putInt(info.flags)
+        header.flip()
+        writeFully(out, header)
+        writeFully(out, buffer)
+    }
+
+    private fun writeFully(out: FileChannel, buffer: ByteBuffer) {
+        while (buffer.hasRemaining()) {
+            out.write(buffer)
+        }
     }
 
     override fun close() {
-        val stream = out ?: return
-        out = null
-        stream.flush()
-        stream.close()
+        val out = channel ?: return
+        channel = null
+        out.close()
     }
 }
 
@@ -809,10 +866,11 @@ private class ChunkPipeline(
 
     private var inputEosQueued = false
     private var decoderEnded = false
-    private var firstRawPtsUs: Long? = if (range.startFrame > 0) originPtsUs else null
     private var lastDecodedPtsUs = Long.MIN_VALUE
+    private var checkedChunk0Origin = false
+    private var requireOriginMatch = false
 
-    // Unrendered current buffer is only held while seeking chunk 1 to startFrame.
+    // Unrendered current buffer is only held while seeking to a piece/chunk start.
     private var currentPtsUs: Long? = null
     private var heldCurrentIndex = -1
     private var pendingIndex = -1
@@ -828,12 +886,29 @@ private class ChunkPipeline(
 
     fun execute(): ChunkStats {
         try {
-            if (range.startFrame > 0) {
-                val seekStart = System.nanoTime()
-                seekToChunkStart()
-                seekWarmupNs = System.nanoTime() - seekStart
+            val subRanges = SurfaceTranscoderPolicy.subRangesForPieces(range, plan.pieceStarts)
+            for ((subIdx, sub) in subRanges.withIndex()) {
+                val targetUs = plan.sourceTimeUs(sub.startFrame)
+                val needsSeek = subIdx > 0 || sub.startFrame > 0 || (plan.hasSourceMap && targetUs > 0.0)
+                if (subIdx > 0) {
+                    releaseBuffers()
+                    decoder.flush()
+                    resetDecoderState()
+                }
+                if (needsSeek) {
+                    val seekStart = System.nanoTime()
+                    seekExtractorTo(targetUs)
+                    seekToTargetFrame(targetUs)
+                    seekWarmupNs += System.nanoTime() - seekStart
+                }
+                requireOriginMatch = subIdx == 0 && !needsSeek
+                encodeFramesUntil(sub.endFrame)
             }
-            encodeFrames()
+            releaseBuffers()
+            if (outputIndex != range.endFrame) {
+                throw IllegalStateException("$label rendered ${outputIndex - range.startFrame} of $totalFrames frames")
+            }
+            ensureActive()
             finishEncoder()
             return ChunkStats(
                 seekWarmupMs = seekWarmupNs / 1_000_000L,
@@ -847,8 +922,27 @@ private class ChunkPipeline(
         }
     }
 
-    private fun seekToChunkStart() {
-        val targetUs = range.startFrame * 1_000_000.0 / plan.fps
+    private fun resetDecoderState() {
+        inputEosQueued = false
+        decoderEnded = false
+        lastDecodedPtsUs = Long.MIN_VALUE
+        currentPtsUs = null
+        heldCurrentIndex = -1
+        pendingIndex = -1
+        pendingPtsUs = 0L
+        pendingHasEos = false
+    }
+
+    private fun seekExtractorTo(targetUs: Double) {
+        val seekUs = originPtsUs + targetUs.toLong()
+        videoExtractor.seekTo(seekUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        val landedUs = videoExtractor.sampleTime
+        if (landedUs < 0L || landedUs > seekUs + 500_000L / plan.fps) {
+            throw IllegalStateException("$label seek landed past target ($landedUs > $seekUs)")
+        }
+    }
+
+    private fun seekToTargetFrame(targetUs: Double) {
         while (true) {
             ensureActive()
             val current = currentPtsUs
@@ -859,7 +953,7 @@ private class ChunkPipeline(
                     continue
                 }
                 // Hold the decoded frame without rendering until we know whether
-                // it covers range.startFrame.
+                // it covers targetUs.
                 heldCurrentIndex = pendingIndex
                 currentPtsUs = pendingPtsUs
                 pendingIndex = -1
@@ -872,7 +966,7 @@ private class ChunkPipeline(
                 if (next <= current) throw IllegalStateException("$label decoder timestamps are not monotonic")
                 val boundaryUs = SurfaceTranscoderPolicy.frameBoundaryUs(current, next, plan.fps)
                 if (targetUs <= boundaryUs) {
-                    // This held frame covers range.startFrame; render it to GPU.
+                    // This held frame covers targetUs; render it to GPU.
                     val renderIndex = heldCurrentIndex
                     heldCurrentIndex = -1
                     decoder.releaseOutputBuffer(renderIndex, true)
@@ -880,7 +974,7 @@ private class ChunkPipeline(
                     markProgress()
                     return
                 }
-                // Still before range.startFrame; discard without GPU render.
+                // Still before targetUs; discard without GPU render.
                 val dropIndex = heldCurrentIndex
                 heldCurrentIndex = -1
                 decoder.releaseOutputBuffer(dropIndex, false)
@@ -903,8 +997,8 @@ private class ChunkPipeline(
         }
     }
 
-    private fun encodeFrames() {
-        while (outputIndex < range.endFrame) {
+    private fun encodeFramesUntil(subEndFrame: Int) {
+        while (outputIndex < subEndFrame) {
             ensureActive()
             val current = currentPtsUs
             if (current == null) {
@@ -922,20 +1016,19 @@ private class ChunkPipeline(
                     throw IllegalStateException("$label decoder timestamps are not monotonic")
                 }
                 val boundaryUs = SurfaceTranscoderPolicy.frameBoundaryUs(current, next, plan.fps)
-                drawThrough(boundaryUs)
-                if (outputIndex >= range.endFrame) break
+                drawThrough(boundaryUs, subEndFrame)
+                if (outputIndex >= subEndFrame) break
                 latchPending()
                 continue
             }
             if (decoderEnded) {
-                drawThrough(Double.POSITIVE_INFINITY)
+                drawThrough(Double.POSITIVE_INFINITY, subEndFrame)
                 break
             }
             pumpDecoder()
         }
-        releaseBuffers()
-        if (outputIndex != range.endFrame) {
-            throw IllegalStateException("$label rendered ${outputIndex - range.startFrame} of $totalFrames frames")
+        if (outputIndex != subEndFrame) {
+            throw IllegalStateException("$label rendered through frame $outputIndex, expected $subEndFrame")
         }
         ensureActive()
     }
@@ -1000,13 +1093,17 @@ private class ChunkPipeline(
             return
         }
         val rawPtsUs = info.presentationTimeUs
-        val first = firstRawPtsUs
-        val relativePtsUs = if (first == null) {
-            firstRawPtsUs = rawPtsUs
-            0L
-        } else {
-            rawPtsUs - first
+        if (requireOriginMatch && !checkedChunk0Origin) {
+            checkedChunk0Origin = true
+            val driftUs = kotlin.math.abs(rawPtsUs - originPtsUs)
+            if (driftUs > 1_000L) {
+                decoder.releaseOutputBuffer(index, false)
+                throw UnsupportedOperationException(
+                    "Source video has a first-frame PTS gap ($driftUs us from origin)",
+                )
+            }
         }
+        val relativePtsUs = rawPtsUs - originPtsUs
         if (relativePtsUs < 0L || relativePtsUs <= lastDecodedPtsUs) {
             decoder.releaseOutputBuffer(index, false)
             throw IllegalStateException("$label decoder timestamps are not monotonic ($relativePtsUs <= $lastDecodedPtsUs)")
@@ -1035,11 +1132,11 @@ private class ChunkPipeline(
         markProgress()
     }
 
-    private fun drawThrough(boundaryUs: Double) {
-        while (outputIndex < range.endFrame) {
+    private fun drawThrough(boundaryUs: Double, subEndFrame: Int) {
+        while (outputIndex < subEndFrame) {
             val localIndex = outputIndex - range.startFrame
             val localPtsUs = SurfaceTranscoderPolicy.framePtsUs(localIndex, plan.fps)
-            if (outputIndex * 1_000_000.0 / plan.fps > boundaryUs) break
+            if (plan.sourceTimeUs(outputIndex) > boundaryUs) break
             ensureActive()
             val index = outputIndex
             drainEncoder(0L)
@@ -1181,9 +1278,9 @@ private class ChunkPipeline(
 private class AudioPassthrough private constructor(
     private val extractor: MediaExtractor,
     private val trackIndex: Int,
-    val format: MediaFormat,
+    override val format: MediaFormat,
     private val audioDelayUs: Long,
-) : AutoCloseable {
+) : EncodedAudioSource {
     private var buffer = ByteBuffer.allocateDirect(64 * 1024)
     private val sample = MediaCodec.BufferInfo()
     private val originUs: Long
@@ -1195,7 +1292,7 @@ private class AudioPassthrough private constructor(
         require(originUs >= 0L) { "Missing first AAC sample" }
     }
 
-    fun writeDue(muxer: MediaMuxer, track: Int, throughUs: Long, checkActive: () -> Unit) {
+    override fun writeDue(muxer: MediaMuxer, track: Int, throughUs: Long, checkActive: () -> Unit) {
         while (extractor.sampleTime >= 0L) {
             val ptsUs = extractor.sampleTime - originUs + audioDelayUs
             if (ptsUs > throughUs) return

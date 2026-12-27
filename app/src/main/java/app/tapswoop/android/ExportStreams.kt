@@ -77,10 +77,23 @@ object ExportStreams {
         return SurfacePlan.read(file)
     }
 
+    /** Only consume a closed prepared audio-only MP4 from the authenticated byte channel. */
+    internal fun preparedSurfaceAudio(raw: String): File {
+        val file = requireNotNull(withinTemp(requireNotNull(appContext), raw))
+        require(file.extension == "mp4" && file.length() in 1..200_000_000L)
+        require(closedSizes[file.path] == file.length())
+        return file
+    }
+
     /** Give MediaMuxer an exclusive, fresh file with the same publication,
      * storage, wake-lock, retry and cancellation rules as a streamed MP4. */
-    internal fun renderSurface(source: File, plan: SurfacePlan,
-        cancelled: () -> Boolean, progress: (Int) -> Unit): JSONObject {
+    internal fun renderSurface(
+        source: File,
+        plan: SurfacePlan,
+        cancelled: () -> Boolean,
+        preparedAudio: File? = null,
+        progress: (Int) -> Unit,
+    ): JSONObject {
         val output = open("mp4", plan.bitrate.toLong() * plan.frameCount / (8L * plan.fps))
         check(output.optBoolean("success")) { output.optString("error") }
         val id = output.getString("streamId")
@@ -88,7 +101,7 @@ object ExportStreams {
             val session = checkNotNull(sessions[id])
             session.handle?.close()
             session.handle = null
-            val encoder = SurfaceTranscoder.run(source, session.file, plan, cancelled) {
+            val encoder = SurfaceTranscoder.run(source, session.file, plan, cancelled, preparedAudio) {
                 refreshExportProtectionThrottled()
                 progress(it)
             }

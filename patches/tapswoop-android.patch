@@ -166687,10 +166687,61 @@ index 1154ff7..6462309 100644
 +	}, [enabled, gate, key, setGifSizeEstimate]);
  }
 diff --git a/src/components/video-editor/exportDimensions.test.ts b/src/components/video-editor/exportDimensions.test.ts
-index 3007010..f6fbf3d 100644
+index 3007010..953cac4 100644
 --- a/src/components/video-editor/exportDimensions.test.ts
 +++ b/src/components/video-editor/exportDimensions.test.ts
-@@ -351,6 +351,27 @@ afterEach(() => {
+@@ -173,6 +173,50 @@ describe("calculateMp4ExportDimensions", () => {
+ 			height: 720,
+ 		});
+ 	});
++
++	it("caps Android HD/FHD short edge for square and 4:5 without altering 16:9, 9:16, or 9:20", () => {
++		vi.stubEnv("VITE_ANDROID_DISPLAY_NAME", "TapSwoop");
++		try {
++			expect(calculateMp4ExportDimensions(1200, 1200, "medium")).toEqual({
++				width: 1080,
++				height: 1080,
++			});
++			expect(calculateMp4ExportDimensions(1200, 1200, "hd")).toEqual({
++				width: 720,
++				height: 720,
++			});
++			expect(calculateMp4ExportDimensions(1080, 1350, "medium")).toEqual({
++				width: 1080,
++				height: 1350,
++			});
++			expect(calculateMp4ExportDimensions(1080, 1350, "hd")).toEqual({
++				width: 720,
++				height: 900,
++			});
++			expect(calculateMp4ExportDimensions(1440, 1080, "hd")).toEqual({
++				width: 960,
++				height: 720,
++			});
++			expect(calculateMp4ExportDimensions(1920, 1080, "medium")).toEqual({
++				width: 1920,
++				height: 1080,
++			});
++			expect(calculateMp4ExportDimensions(1080, 1920, "medium")).toEqual({
++				width: 1080,
++				height: 1920,
++			});
++			expect(calculateMp4ExportDimensions(870, 1920, "medium")).toEqual({
++				width: 870,
++				height: 1920,
++			});
++			expect(calculateMp4ExportDimensions(1200, 1200, "source")).toEqual({
++				width: 1200,
++				height: 1200,
++			});
++		} finally {
++			vi.unstubAllEnvs();
++		}
++	});
+ });
+ 
+ describe("shouldDebounceMp4SupportProbe", () => {
+@@ -351,6 +395,27 @@ afterEach(() => {
  	vi.unstubAllGlobals();
  });
  describe("source support probe lifecycle", () => {
@@ -166718,7 +166769,7 @@ index 3007010..f6fbf3d 100644
  	it("does not restart source probing for custom edits while explicit validation uses the latest size", async () => {
  		const input = sourceInput();
  		hooks.render(() => useExportDimensions(input));
-@@ -365,6 +386,21 @@ describe("source support probe lifecycle", () => {
+@@ -365,6 +430,21 @@ describe("source support probe lifecycle", () => {
  			expect.objectContaining({ width: 2400, height: 1350 }),
  		);
  	});
@@ -166740,6 +166791,41 @@ index 3007010..f6fbf3d 100644
  	it("ignores an older source probe after a real frame-rate change", async () => {
  		const input = sourceInput();
  		let old!: (value: unknown) => void;
+diff --git a/src/components/video-editor/exportDimensions.ts b/src/components/video-editor/exportDimensions.ts
+index 334c643..def3516 100644
+--- a/src/components/video-editor/exportDimensions.ts
++++ b/src/components/video-editor/exportDimensions.ts
+@@ -101,9 +101,28 @@ export function calculateMp4ExportDimensions(
+ 		return { width, height };
+ 	}
+ 
+-	// Resolution tiers use the longest canvas edge, including square, portrait,
+-	// and custom ratios. Fixed tiers may upscale; Original preserves source size.
++	// Resolution tiers use the longest canvas edge on desktop. On Android, cap
++	// HD / Full HD short edges at 720 / 1080 so square (1:1) and 4:5 exports stay
++	// in the expected FHD/HD pixel budget (1080x1080, 1080x1350) without changing
++	// 16:9, 9:16, or 9:20 phone captures.
+ 	const longestEdge = { hd: 1280, medium: 1920, good: 2560, high: 3840 }[quality];
++	const shortEdgeCap = import.meta.env.VITE_ANDROID_DISPLAY_NAME
++		? { hd: 720, medium: 1080, good: undefined, high: undefined }[quality]
++		: undefined;
++	if (
++		shortEdgeCap !== undefined &&
++		shortEdgeCap / Math.min(width, height) < longestEdge / Math.max(width, height)
++	) {
++		return width >= height
++			? {
++					width: Math.min(longestEdge, normalizeEvenDimension((shortEdgeCap * width) / height)),
++					height: shortEdgeCap,
++				}
++			: {
++					width: shortEdgeCap,
++					height: Math.min(longestEdge, normalizeEvenDimension((shortEdgeCap * height) / width)),
++				};
++	}
+ 	const scale = longestEdge / Math.max(width, height);
+ 	return {
+ 		width: width >= height ? longestEdge : normalizeEvenDimension(width * scale),
 diff --git a/src/components/video-editor/exportPreferences.touch.test.ts b/src/components/video-editor/exportPreferences.touch.test.ts
 new file mode 100644
 index 0000000..cc19f19
@@ -167232,10 +167318,10 @@ index 1f72976..feb722b 100644
  									{(["native", "16:10", "10:16"] as const).map((next) =>
 diff --git a/src/components/video-editor/layout/CutRoom.css b/src/components/video-editor/layout/CutRoom.css
 new file mode 100644
-index 0000000..55746e7
+index 0000000..7c85e54
 --- /dev/null
 +++ b/src/components/video-editor/layout/CutRoom.css
-@@ -0,0 +1,3123 @@
+@@ -0,0 +1,3160 @@
 +/* Android workbench chrome. The preview canvas and project look are not themed here. */
 +.cut-room {
 +	--cut-ground: #e7eef0;
@@ -170325,7 +170411,7 @@ index 0000000..55746e7
 +	color: #f5f5f5;
 +	border: 1px solid #2f2f2f;
 +	border-radius: 16px;
-+	padding: 12px 16px;
++	padding: 12px 52px 12px 16px;
 +	box-shadow: 0 12px 32px rgb(0 0 0 / .55);
 +	align-items: center;
 +}
@@ -170346,7 +170432,7 @@ index 0000000..55746e7
 +	color: #141414;
 +	border: 1px solid #dcdcdc;
 +	border-radius: 16px;
-+	padding: 12px 16px;
++	padding: 12px 52px 12px 16px;
 +	box-shadow: 0 10px 28px rgb(0 0 0 / .14);
 +	align-items: center;
 +}
@@ -170358,6 +170444,43 @@ index 0000000..55746e7
 +:root:not(.dark) .toast-region .toast__description {
 +	color: #5a5a5a;
 +	font-size: 12px;
++}
++/* Center HeroUI's toast close control inside the card with a 44px touch target. */
++.toast-region .toast__close-button {
++	inset-inline-end: 4px;
++	top: 50%;
++	translate: 0 -50%;
++	width: 44px;
++	height: 44px;
++	border: 0;
++	border-radius: 999px;
++	background: transparent;
++}
++.dark .toast-region .toast__close-button {
++	color: #a3a3a3;
++}
++:root:not(.dark) .toast-region .toast__close-button {
++	color: #5a5a5a;
++}
++.toast-region .toast__close-button [data-slot="close-button-icon"] {
++	width: 16px;
++	height: 16px;
++}
++@media (hover: none) {
++	.toast-region .toast[data-frontmost="true"]:not([data-exiting="true"]) .toast__close-button,
++	.toast-region .toast[data-expanded="true"]:not([data-exiting="true"]) .toast__close-button {
++		opacity: 1;
++		pointer-events: auto;
++	}
++}
++/* Home and onboarding overlay the still-mounted editor; stop hidden skeleton shimmers. */
++[data-home-open] .skeleton,
++[data-home-open] .skeleton::before,
++[data-home-open] .skeleton::after,
++body:has([data-tapswoop-onboarding]) .cut-editor .skeleton,
++body:has([data-tapswoop-onboarding]) .cut-editor .skeleton::before,
++body:has([data-tapswoop-onboarding]) .cut-editor .skeleton::after {
++	animation: none !important;
 +}
 diff --git a/src/components/video-editor/layout/CutRoomControlsMotion.css b/src/components/video-editor/layout/CutRoomControlsMotion.css
 new file mode 100644
@@ -185347,6 +185470,33 @@ index 25ba7d4..451eb77 100644
  		this.videoTexture.destroy(false);
  		this.redactedTexture?.destroy(true);
  		this.redactedTexture = null;
+diff --git a/src/components/video-editor/videoPlayback/previewVideoSource.ts b/src/components/video-editor/videoPlayback/previewVideoSource.ts
+index 7918ed5..0039905 100644
+--- a/src/components/video-editor/videoPlayback/previewVideoSource.ts
++++ b/src/components/video-editor/videoPlayback/previewVideoSource.ts
+@@ -1,4 +1,5 @@
+ import { VideoSource } from "pixi.js";
++import { androidDisplayName } from "@/lib/appDisplayName";
+ 
+ /** Own the GPU source for the lifetime of React's persistent video element. */
+ export class PreviewVideoSource {
+@@ -18,7 +19,15 @@ export class PreviewVideoSource {
+ 
+ 	getSource(): VideoSource {
+ 		if (!this.video) throw new Error("Preview video element is not attached");
+-		this.source ??= new VideoSource({ resource: this.video, autoPlay: false });
++		if (this.source?.destroyed) this.source = null;
++		// Android draws previews through PreviewFrameTexture's 2D canvas and
++		// never needs VideoSource.load()'s detectVideoAlphaMode() glReadPixels
++		// probe, which logs an incomplete-framebuffer error on first open.
++		this.source ??= new VideoSource({
++			resource: this.video,
++			autoPlay: false,
++			autoLoad: !androidDisplayName,
++		});
+ 		this.source.autoUpdate = true;
+ 		// React can load another media URL into the same element.
+ 		this.source.update();
 diff --git a/src/components/video-editor/videoPlayback/sceneMotion.test.ts b/src/components/video-editor/videoPlayback/sceneMotion.test.ts
 index 1da29f8..f3715df 100644
 --- a/src/components/video-editor/videoPlayback/sceneMotion.test.ts
@@ -198567,18 +198717,18 @@ index 0000000..fd6eeaf
 +});
 diff --git a/src/lib/exporter/androidSurfaceExport.test.ts b/src/lib/exporter/androidSurfaceExport.test.ts
 new file mode 100644
-index 0000000..d1ee085
+index 0000000..54d6c93
 --- /dev/null
 +++ b/src/lib/exporter/androidSurfaceExport.test.ts
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,120 @@
 +import { describe, expect, it } from "vitest";
-+import { supportsSurfaceExport } from "./androidSurfaceExport";
++import { getSurfaceExportPlan, supportsSurfaceExport } from "./androidSurfaceExport";
 +import type { VideoExporterConfig } from "./modernVideoExporterConfig";
 +import type { DecodedVideoInfo } from "./streamingDecoderSupport";
 +
 +const clip = { id: "one", startMs: 0, endMs: 30000, sourceStartMs: 0, speed: 1 };
 +const config = {
-+	width: 870, height: 1920, showCursor: false, cursorClickEffect: "echo",
++	width: 870, height: 1920, frameRate: 60, showCursor: false, cursorClickEffect: "echo",
 +	cursorTelemetry: [{ timeMs: 1000, cx: .2, cy: .5 }],
 +	clipRegions: [clip],
 +} as VideoExporterConfig;
@@ -198589,17 +198739,83 @@ index 0000000..d1ee085
 +
 +describe("Android surface export routing", () => {
 +	it("allows a delayed embedded track, silent video and adjacent untouched splits", () => {
-+		expect(supportsSurfaceExport(config, info)).toBe(true);
-+		expect(supportsSurfaceExport(config, { ...info, hasAudio: false, audioCodec: undefined })).toBe(true);
-+		expect(supportsSurfaceExport({ ...config, clipRegions: [
++		expect(getSurfaceExportPlan(config, info, 1800)).toEqual({
++			mode: "passthrough", audioMode: "passthrough",
++		});
++		expect(getSurfaceExportPlan(config, { ...info, hasAudio: false, audioCodec: undefined }, 1800)).toEqual({
++			mode: "passthrough", audioMode: "none",
++		});
++		expect(getSurfaceExportPlan({ ...config, clipRegions: [
 +			{ ...clip, endMs: 15000 },
 +			{ ...clip, id: "two", startMs: 15000, sourceStartMs: 15000 },
-+		] }, info)).toBe(true);
++		] }, info, 1800)).toEqual({ mode: "passthrough", audioMode: "passthrough" });
++		// Rounding tolerance against streamDuration keeps untouched clips on passthrough.
++		expect(getSurfaceExportPlan(
++			{ ...config, clipRegions: [{ ...clip, endMs: 30010 }] },
++			{ ...info, streamDuration: 30 },
++			1801,
++		)).toEqual({ mode: "passthrough", audioMode: "passthrough" });
++	});
++	it("routes contiguous speed-1 trims, cuts and mutes to SurfacePlan v2", () => {
++		expect(getSurfaceExportPlan(
++			{ ...config, clipRegions: [{ ...clip, startMs: 0, endMs: 10000, sourceStartMs: 2000 }] },
++			info, 600,
++		)).toEqual({ mode: "trimmed", audioMode: "prepared" });
++		expect(getSurfaceExportPlan(
++			{ ...config, clipRegions: [
++				{ ...clip, startMs: 0, endMs: 5000, sourceStartMs: 1000 },
++				{ ...clip, id: "two", startMs: 5000, endMs: 15000, sourceStartMs: 12000 },
++			] },
++			info, 900,
++		)).toEqual({ mode: "trimmed", audioMode: "prepared" });
++		// Real Cut Room trims include derived trimRegions matching the removed source gaps.
++		expect(getSurfaceExportPlan(
++			{
++				...config,
++				clipRegions: [
++					{ ...clip, startMs: 0, endMs: 5000, sourceStartMs: 1000 },
++					{ ...clip, id: "two", startMs: 5000, endMs: 15000, sourceStartMs: 12000 },
++				],
++				trimRegions: [
++					{ id: "t1", startMs: 0, endMs: 1000 },
++					{ id: "t2", startMs: 6000, endMs: 12000 },
++					{ id: "t3", startMs: 22000, endMs: 30000 },
++				],
++			},
++			info, 900,
++		)).toEqual({ mode: "trimmed", audioMode: "prepared" });
++		// Overlapping or malformed trimRegions still fall back to WebCodecs.
++		expect(supportsSurfaceExport(
++			{
++				...config,
++				clipRegions: [{ ...clip, startMs: 0, endMs: 5000, sourceStartMs: 1000 }],
++				trimRegions: [{ id: "bad", startMs: 2000, endMs: 4000 }],
++			},
++			info, 300,
++		)).toBe(false);
++		expect(getSurfaceExportPlan(
++			{ ...config, clipRegions: [{ ...clip, muted: true }] },
++			info, 1800,
++		)).toEqual({ mode: "trimmed", audioMode: "none" });
++		expect(getSurfaceExportPlan(
++			{ ...config, clipRegions: [{ ...clip, startMs: 0, endMs: 10000, sourceStartMs: 2000 }] },
++			{ ...info, hasAudio: false, audioCodec: undefined }, 600,
++		)).toEqual({ mode: "trimmed", audioMode: "none" });
 +	});
 +	it.each([
-+		{ sourceStartMs: 10 }, { startMs: 10 }, { endMs: 29700 }, { speed: 2 }, { muted: true },
-+	])("keeps retiming and mutes on the timeline renderer %o", change => {
-+		expect(supportsSurfaceExport({ ...config, clipRegions: [{ ...clip, ...change }] }, info)).toBe(false);
++		{ speed: 2 },
++		{ startMs: 10 },
++	])("keeps speed edits and timeline gaps on WebCodecs %o", change => {
++		expect(supportsSurfaceExport({ ...config, clipRegions: [{ ...clip, ...change }] }, info, 1800)).toBe(false);
++	});
++	it("rejects reordered or overlapping source clips and clips past source end", () => {
++		expect(supportsSurfaceExport({ ...config, clipRegions: [
++			{ ...clip, startMs: 0, endMs: 5000, sourceStartMs: 10000 },
++			{ ...clip, id: "two", startMs: 5000, endMs: 10000, sourceStartMs: 1000 },
++		] }, info, 600)).toBe(false);
++		expect(supportsSurfaceExport({ ...config, clipRegions: [
++			{ ...clip, startMs: 0, endMs: 10000, sourceStartMs: 25000 },
++		] }, info, 600)).toBe(false);
 +	});
 +	it.each([
 +		{ sourceAudioFallbackPaths: ["external.aac"] },
@@ -198608,22 +198824,29 @@ index 0000000..d1ee085
 +		{ webcamUrl: "webcam.mp4" }, { showCursor: true }, { cursorClickEffect: "ring" },
 +		{ annotationRegions: [{}] }, { autoCaptions: [{}] }, { audioRegions: [{}] },
 +		{ trimRegions: [{}] }, { speedRegions: [{}] }, { forceSoftwareEncoding: true },
-+	])("never skips extra layers, mixing or recovery %o", change => {
-+		expect(supportsSurfaceExport({ ...config, ...change } as VideoExporterConfig, info)).toBe(false);
++		{ width: 871 },
++	])("never skips extra layers, mixing, odd sizes or recovery %o", change => {
++		expect(supportsSurfaceExport({ ...config, ...change } as VideoExporterConfig, info, 1800)).toBe(false);
 +	});
 +	it.each([
-+		{ codec: "hvc1" }, { audioCodec: "opus" }, { streamStartTime: .15 },
++		{ codec: "hvc1" }, { codec: "avc1.6e0033" }, { codec: "avc1.7a0033" },
++		{ audioCodec: "opus" }, { streamStartTime: .15 },
 +		{ width: 3840 }, { duration: Number.NaN },
-+	])("keeps unsupported sources on WebCodecs %o", change => {
-+		expect(supportsSurfaceExport(config, { ...info, ...change })).toBe(false);
++	])("keeps unsupported or 10-bit/4:2:2 sources on WebCodecs %o", change => {
++		expect(supportsSurfaceExport(config, { ...info, ...change }, 1800)).toBe(false);
++	});
++	it("rejects non-finite frame counts", () => {
++		expect(supportsSurfaceExport(config, info, Number.NaN)).toBe(false);
++		expect(supportsSurfaceExport(config, info, 0)).toBe(false);
++		expect(supportsSurfaceExport(config, info, 216001)).toBe(false);
 +	});
 +});
 diff --git a/src/lib/exporter/androidSurfaceExport.ts b/src/lib/exporter/androidSurfaceExport.ts
 new file mode 100644
-index 0000000..f32333a
+index 0000000..7b20dc9
 --- /dev/null
 +++ b/src/lib/exporter/androidSurfaceExport.ts
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,369 @@
 +import type { Sprite } from "pixi.js";
 +import type { scalePreviewBorderRadius } from "@/components/video-editor/videoPlayback/layoutUtils";
 +import type { TouchEchoTarget } from "@/components/video-editor/videoPlayback/cursorClickEffects";
@@ -198637,37 +198860,124 @@ index 0000000..f32333a
 +
 +interface SurfaceHost {
 +	startSurfaceExport(video: string, plan: string): string;
++	startSurfaceExportWithAudio?(video: string, plan: string, audioPath: string): string;
 +	surfaceExportStatus(id: string, cancel: boolean): string;
 +}
 +
-+// Only a continuous, unmodified source can use the hardware audio copy.
-+// All timeline edits, timed extra layers and unrecognised formats retain
-+// the regular compositor and its audio mixer, including muted clips.
-+export function supportsSurfaceExport(c: VideoExporterConfig, info: DecodedVideoInfo) {
-+	// Android forces backendPreference="webcodecs" and has no desktop Breeze
-+	// native exporter, even if older packaged UI still forwards
-+	// experimentalNativeExport=true from desktop routing defaults.
-+	if (c.forceSoftwareEncoding || c.deliveryProfile ||
-+		c.webcamUrl || c.annotationRegions?.length || c.autoCaptions?.length ||
-+		c.audioRegions?.length || c.sourceAudioFallbackPaths?.length ||
-+		c.trimRegions?.length || c.speedRegions?.length || c.showCursor !== false ||
-+		(c.cursorTelemetry?.length && c.cursorClickEffect !== "echo") ||
-+		!/^avc[13]\./i.test(info.codec) || (info.hasAudio && !/^(aac|mp4a\.40\.2)$/i.test(info.audioCodec ?? "")) ||
-+		Math.abs((info.streamStartTime ?? 0) - (info.mediaStartTime ?? 0)) > .00001 ||
-+		Math.max(c.width, c.height, info.width, info.height) > 1920 ||
-+		!Number.isFinite(info.duration) || info.duration <= 0) return false;
-+	if ([c.sourceAudioTrackSettings, ...Object.values(c.sourceAudioTrackSettingsByClip ?? {})]
-+		.some(group => Object.values(group ?? {}).some(track => track?.normalize || (track?.volume ?? 1) !== 1))) return false;
-+	if (c.clipRegions) {
-+		let end = 0;
-+		for (const clip of c.clipRegions) {
-+			if (clip.startMs !== end || (clip.sourceStartMs ?? clip.startMs) !== end ||
-+				clip.endMs <= end || clip.speed !== 1 || clip.muted) return false;
-+			end = clip.endMs;
-+		}
-+		if (!end || Math.abs(end - info.duration * 1000) > 1) return false;
++export type SurfaceExportPlan =
++	| { mode: "passthrough"; audioMode: "none" | "passthrough" }
++	| { mode: "trimmed"; audioMode: "none" | "prepared" };
++
++// Keep hardware SurfaceTranscoder strictly to 8-bit 4:2:0 AVC sources and
++// supported visual layers. Simple contiguous trims/cuts/deletes/mutes (speed 1,
++// monotonic ascending source) use SurfacePlan v2; all other edits stay on WebCodecs.
++export function getSurfaceExportPlan(
++	c: VideoExporterConfig,
++	info: DecodedVideoInfo,
++	totalFrames?: number,
++): SurfaceExportPlan | { skip: string } {
++	if (c.forceSoftwareEncoding) return { skip: "force-software" };
++	if (c.deliveryProfile) return { skip: "delivery-profile" };
++	if (c.webcamUrl) return { skip: "webcam" };
++	if (c.annotationRegions?.length) return { skip: "annotations" };
++	if (c.autoCaptions?.length) return { skip: "captions" };
++	if (c.audioRegions?.length) return { skip: "audio-regions" };
++	if (c.sourceAudioFallbackPaths?.length) return { skip: "audio-fallback-paths" };
++	if (c.speedRegions?.length) return { skip: "speed-regions" };
++	if (c.showCursor !== false) return { skip: "show-cursor" };
++	if (c.cursorTelemetry?.length && c.cursorClickEffect !== "echo") return { skip: "cursor-effect" };
++	if (!c.clipRegions && c.trimRegions?.length) return { skip: "trim-regions" };
++	if (!/^avc[13]\.(42|4d|58|64)[0-9a-f]{4}$/i.test(info.codec)) return { skip: `codec:${info.codec}` };
++	if (info.hasAudio && !/^(aac|mp4a\.40\.2)$/i.test(info.audioCodec ?? "")) {
++		return { skip: `audio-codec:${info.audioCodec ?? ""}` };
 +	}
-+	return true;
++	if (Math.abs((info.streamStartTime ?? 0) - (info.mediaStartTime ?? 0)) > .00001) {
++		return { skip: "stream-start-mismatch" };
++	}
++	if (Math.max(c.width, c.height, info.width, info.height) > 1920) return { skip: "over-1920" };
++	if (c.width < 2 || c.height < 2 || info.width < 2 || info.height < 2 || c.width % 2 !== 0 || c.height % 2 !== 0) {
++		return { skip: "invalid-dimensions" };
++	}
++	if (!Number.isFinite(info.duration) || info.duration <= 0) return { skip: "invalid-duration" };
++	if (totalFrames !== undefined && (!Number.isFinite(totalFrames) || totalFrames < 1 || totalFrames > 216000)) {
++		return { skip: "invalid-frame-count" };
++	}
++	if ([c.sourceAudioTrackSettings, ...Object.values(c.sourceAudioTrackSettingsByClip ?? {})]
++		.some(group => Object.values(group ?? {}).some(track => track?.normalize || (track?.volume ?? 1) !== 1))) {
++		return { skip: "audio-settings" };
++	}
++	if (!c.clipRegions) {
++		return { mode: "passthrough", audioMode: info.hasAudio ? "passthrough" : "none" };
++	}
++	if (!c.clipRegions.length) return { skip: "no-clips" };
++
++	const fps = c.frameRate && Number.isFinite(c.frameRate) && c.frameRate > 0 ? c.frameRate : 60;
++	const frameToleranceMs = Math.max(2, Math.ceil(1000 / fps) + 1);
++	const containerDurMs = info.duration * 1000;
++	const streamDurMs = typeof info.streamDuration === "number" && Number.isFinite(info.streamDuration) && info.streamDuration > 0
++		? info.streamDuration * 1000
++		: undefined;
++	const maxSourceDurMs = Math.max(containerDurMs, streamDurMs ?? 0);
++
++	// Check whether clipRegions is an untouched continuous pass over the whole source.
++	let untouched = !c.trimRegions?.length;
++	let end = 0;
++	for (const clip of c.clipRegions) {
++		const srcStart = clip.sourceStartMs ?? clip.startMs;
++		if (clip.startMs !== end || srcStart !== end || clip.endMs <= end || clip.speed !== 1 || clip.muted) {
++			untouched = false;
++			break;
++		}
++		end = clip.endMs;
++	}
++	if (untouched) {
++		const matchesContainer = Math.abs(end - containerDurMs) <= frameToleranceMs;
++		const matchesStream = streamDurMs !== undefined && Math.abs(end - streamDurMs) <= frameToleranceMs;
++		if (matchesContainer || matchesStream) {
++			return { mode: "passthrough", audioMode: info.hasAudio ? "passthrough" : "none" };
++		}
++	}
++
++	// Validate trimmed/cut/deleted/muted clips: speed 1, contiguous output, monotonic ascending source.
++	let prevOutEnd = 0;
++	let prevSrcEnd = -1;
++	let anyUnmuted = false;
++	const keptSourceRanges: Array<[number, number]> = [];
++	for (const clip of c.clipRegions) {
++		if (!Number.isFinite(clip.startMs) || !Number.isFinite(clip.endMs) || clip.endMs <= clip.startMs) {
++			return { skip: "invalid-clip-bounds" };
++		}
++		if (Math.abs(clip.startMs - prevOutEnd) > 0.5) return { skip: "clip-timeline-gap" };
++		if (clip.speed !== 1) return { skip: "clip-speed" };
++		const srcStart = clip.sourceStartMs ?? clip.startMs;
++		if (!Number.isFinite(srcStart) || srcStart < 0) return { skip: "invalid-source-start" };
++		if (prevSrcEnd >= 0 && srcStart < prevSrcEnd - 0.5) return { skip: "non-monotonic-clips" };
++		const srcEnd = srcStart + (clip.endMs - clip.startMs);
++		if (srcEnd > maxSourceDurMs + frameToleranceMs) return { skip: "clip-past-source-end" };
++		if (!clip.muted) anyUnmuted = true;
++		keptSourceRanges.push([srcStart, srcEnd]);
++		prevOutEnd = clip.endMs;
++		prevSrcEnd = srcEnd;
++	}
++	// Cut Room derives trimRegions from clipRegions via clipsToTrims(); reject
++	// only when a trim entry is malformed or overlaps a kept clip.
++	if (c.trimRegions?.length) {
++		for (const trim of c.trimRegions) {
++			if (!Number.isFinite(trim.startMs) || !Number.isFinite(trim.endMs) || trim.endMs <= trim.startMs) {
++				return { skip: "trim-regions-mismatch" };
++			}
++			for (const [srcStart, srcEnd] of keptSourceRanges) {
++				if (trim.startMs < srcEnd - 2 && trim.endMs > srcStart + 2) {
++					return { skip: "trim-regions-mismatch" };
++				}
++			}
++		}
++	}
++	return { mode: "trimmed", audioMode: !info.hasAudio || !anyUnmuted ? "none" : "prepared" };
++}
++
++export function supportsSurfaceExport(c: VideoExporterConfig, info: DecodedVideoInfo, totalFrames?: number) {
++	return !("skip" in getSurfaceExportPlan(c, info, totalFrames));
 +}
 +
 +function png(canvas: HTMLCanvasElement): Promise<Blob> {
@@ -198676,8 +198986,14 @@ index 0000000..f32333a
 +	});
 +}
 +
-+async function buildPlan(session: Session, info: DecodedVideoInfo, count: number,
-+	SpriteClass: typeof Sprite, radius: typeof scalePreviewBorderRadius) {
++async function buildPlan(
++	session: Session,
++	info: DecodedVideoInfo,
++	count: number,
++	planSpec: SurfaceExportPlan,
++	SpriteClass: typeof Sprite,
++	radius: typeof scalePreviewBorderRadius,
++) {
 +	const { config: c, browser } = session;
 +	const renderer = browser.renderer!;
 +	const { scene, geometry, background, motion, shadows } = renderer;
@@ -198697,11 +199013,24 @@ index 0000000..f32333a
 +	const layers = shadows.videoShadowLayers.filter(layer => layer.container.visible);
 +	const pictures = await Promise.all([png(backdrop), ...layers.map(layer => png(layer.canvas!))]);
 +
-+	// SurfacePlan v1: nine floats per frame, seven per circle. Drive both
-+	// filters and the exact echo drawing code with the regular timeline clock.
++	const trimmed = planSpec.mode === "trimmed";
++	const frameDurationMs = 1000 / c.frameRate;
++	const sourceDurationUs = Math.max(
++		1,
++		Math.round(Math.max(info.duration, info.streamDuration ?? 0) * 1e6) + 1000,
++	);
++	const sourceMap = trimmed ? new Float64Array(count) : null;
++	const pieces: number[] = [];
++
++	// SurfacePlan v1/v2: nine floats per frame, seven per circle. Drive both
++	// filters and the exact echo drawing code with timeline time for camera/zoom
++	// and source time for cursor/tap telemetry.
 +	const poses = new Float32Array(count * 9);
 +	const circles: number[] = [];
 +	let index = 0;
++	let clipIdx = 0;
++	let prevPieceClipIdx = -1;
++	let prevSourceUs = -1;
 +	const target: TouchEchoTarget = {
 +		circle(cx, cy, r) {
 +			return {
@@ -198714,12 +199043,38 @@ index 0000000..f32333a
 +	let lastYield = performance.now();
 +	for (; index < count; index++) {
 +		if (session.cancelled) throw new Error("Export cancelled");
-+		const ms = index * 1000 / c.frameRate;
-+		scene.cursorOverlay?.update(samples, ms, layout.maskRect, false, false, undefined,
-+			{ clips: c.clipRegions, timeMs: ms }, target);
++		const timelineMs = index * frameDurationMs;
++		let sourceMs = timelineMs;
++		if (trimmed && c.clipRegions) {
++			while (clipIdx < c.clipRegions.length - 1 && timelineMs >= c.clipRegions[clipIdx].endMs) {
++				clipIdx++;
++			}
++			const clip = c.clipRegions[clipIdx];
++			const clipSourceStartMs = clip.sourceStartMs ?? clip.startMs;
++			sourceMs = clipSourceStartMs + Math.max(0, timelineMs - clip.startMs);
++			if (clipIdx !== prevPieceClipIdx) {
++				const prevClip = prevPieceClipIdx >= 0 ? c.clipRegions[prevPieceClipIdx] : null;
++				const prevEndSourceMs = prevClip
++					? (prevClip.sourceStartMs ?? prevClip.startMs) + (prevClip.endMs - prevClip.startMs)
++					: -Infinity;
++				if (prevPieceClipIdx < 0 || Math.abs(clipSourceStartMs - prevEndSourceMs) > 0.5) {
++					pieces.push(index);
++				}
++				prevPieceClipIdx = clipIdx;
++			}
++			let tUs = Math.max(0, Math.min(sourceDurationUs, sourceMs * 1000));
++			if (tUs <= prevSourceUs) {
++				tUs = Math.min(sourceDurationUs, prevSourceUs + 1);
++			}
++			if (tUs <= prevSourceUs) throw new Error("Non-monotonic trimmed source timeline");
++			sourceMap![index] = tUs;
++			prevSourceUs = tUs;
++		}
++		scene.cursorOverlay?.update(samples, sourceMs, layout.maskRect, false, false, undefined,
++			{ clips: c.clipRegions, timeMs: timelineMs }, target);
 +		if (circles.length > 7 * 200000) throw new Error("Too many touch marks");
-+		motion.updateAnimationState(ms, ms);
-+		renderer.applyCamera(ms, layout);
++		motion.updateAnimationState(timelineMs, sourceMs);
++		renderer.applyCamera(timelineMs, layout);
 +		const camera = scene.cameraContainer!;
 +		const move = scene.motionBlurFilter;
 +		const zoom = scene.zoomBlurFilter;
@@ -198730,17 +199085,23 @@ index 0000000..f32333a
 +			lastYield = performance.now();
 +		}
 +	}
-+	const header = new TextEncoder().encode(JSON.stringify({
-+		version: 1, width: c.width, height: c.height, fps: c.frameRate, bitrate: Math.round(c.bitrate),
++	const baseHeader = {
++		version: trimmed ? 2 : 1,
++		width: c.width, height: c.height, fps: c.frameRate, bitrate: Math.round(c.bitrate),
 +		sourceWidth: info.width, sourceHeight: info.height, frameCount: count,
-+		keyInterval: Math.max(1, session.flow.keyFrameInterval), audio: info.hasAudio,
-+		audioDelayUs: Math.trunc((info.embeddedAudioDelaySec ?? 0) * 1e6),
++		keyInterval: Math.max(1, session.flow.keyFrameInterval),
++		audio: planSpec.audioMode !== "none",
++		audioDelayUs: planSpec.audioMode === "passthrough" ? Math.trunc((info.embeddedAudioDelaySec ?? 0) * 1e6) : 0,
 +		mask: [x, y, width, height], radius: radius(width, height, c.borderRadius, c),
 +		video: [layout.baseOffset.x, layout.baseOffset.y, info.width * layout.baseScale, info.height * layout.baseScale],
 +		shadows: layers.map(layer => [layer.sprite!.x, layer.sprite!.y, layer.canvas!.width, layer.canvas!.height]),
 +		lengths: pictures.map(blob => blob.size), circles: circles.length / 7,
-+	}));
-+	return new Blob([new Uint32Array([header.length]), header, poses, new Float32Array(circles), ...pictures]);
++		...(trimmed ? { sourceDurationUs, pieces } : {}),
++	};
++	const header = new TextEncoder().encode(JSON.stringify(baseHeader));
++	return trimmed
++		? new Blob([new Uint32Array([header.length]), header, poses, sourceMap!, new Float32Array(circles), ...pictures])
++		: new Blob([new Uint32Array([header.length]), header, poses, new Float32Array(circles), ...pictures]);
 +}
 +
 +async function uploadPlan(plan: Blob, session: Session) {
@@ -198763,22 +199124,47 @@ index 0000000..f32333a
 +	}
 +}
 +
-+export async function trySurfaceExport(session: Session, info: DecodedVideoInfo, count: number, hasAudio: boolean,
-+	SpriteClass: typeof Sprite, radius: typeof scalePreviewBorderRadius, Renderer: typeof FrameRenderer,
++export async function trySurfaceExport(
++	session: Session,
++	info: DecodedVideoInfo,
++	count: number,
++	hasAudio: boolean,
++	SpriteClass: typeof Sprite,
++	radius: typeof scalePreviewBorderRadius,
++	Renderer: typeof FrameRenderer,
++	prepareClipAudio?: () => Promise<string>,
 +): Promise<ExportResult | null> {
 +	const host = (globalThis as { __tapswoopHost?: SurfaceHost }).__tapswoopHost;
 +	const { browser, config, metrics, progress } = session;
 +	const renderer = browser.renderer!;
-+	if (!host?.startSurfaceExport || !host.surfaceExportStatus || count < 1 || count > 216000 ||
-+		!supportsSurfaceExport(config, info) || hasAudio !== info.hasAudio || !renderer.canReuseComposite() ||
-+		(config.cursorTelemetry?.length && !renderer.scene.cursorOverlay)) return null;
-+	let id = "", path = "";
++	if (!host?.startSurfaceExport || !host.surfaceExportStatus) return null;
++	const planSpec = getSurfaceExportPlan(config, info, count);
++	if ("skip" in planSpec) {
++		console.info("[SurfaceExport] Skipping:", planSpec.skip);
++		return null;
++	}
++	if (hasAudio !== info.hasAudio || !renderer.canReuseComposite() ||
++		(config.cursorTelemetry?.length && !renderer.scene.cursorOverlay)) {
++		console.info("[SurfaceExport] Skipping: composite-or-audio-mismatch");
++		return null;
++	}
++	if (planSpec.audioMode === "prepared" && (!host.startSurfaceExportWithAudio || !prepareClipAudio)) {
++		console.info("[SurfaceExport] Skipping: prepared-audio-unavailable");
++		return null;
++	}
++	let id = "", path = "", audioPath = "";
 +	const start = performance.now();
 +	try {
-+		const plan = await buildPlan(session, info, count, SpriteClass, radius);
++		const plan = await buildPlan(session, info, count, planSpec, SpriteClass, radius);
 +		path = await uploadPlan(plan, session);
++		if (planSpec.audioMode === "prepared") {
++			audioPath = await prepareClipAudio!();
++			if (!audioPath) throw new Error("Prepared audio path missing");
++		}
 +		if (session.cancelled) throw new Error("Export cancelled");
-+		id = host.startSurfaceExport(config.videoUrl, path);
++		id = planSpec.audioMode === "prepared"
++			? host.startSurfaceExportWithAudio!(config.videoUrl, path, audioPath)
++			: host.startSurfaceExport(config.videoUrl, path);
 +		if (!id) throw new Error("Unsupported recording");
 +		const began = performance.now();
 +		metrics.nativeSessionStartTimeMs = began - start;
@@ -198808,20 +199194,30 @@ index 0000000..f32333a
 +	} catch (error) {
 +		if (session.cancelled) return { success: false, error: "Export cancelled" };
 +		console.warn("[SurfaceExport] Retrying with WebCodecs", error);
++		// Clear surface-attempt metrics without wiping exportStart / metadataLoad.
++		metrics.nativeSessionStartTimeMs = 0;
++		metrics.decodeLoopTimeMs = 0;
++		metrics.encodeBackend = null;
++		metrics.encoderName = null;
++		metrics.diagnosticEncoder = undefined;
++		metrics.diagnosticMuxer = undefined;
 +		// Planning advanced the springs, masks and touch history. Never let
 +		// the fallback inherit the final pose of an unsuccessful attempt.
 +		renderer.destroy();
-+		browser.renderer = new Renderer(renderer.config);
-+		await browser.renderer.initialize();
++		const rebuilt = new Renderer(renderer.config);
++		browser.renderer = rebuilt;
++		await rebuilt.initialize();
++		metrics.renderBackend = rebuilt.getRendererBackend();
 +		progress.reset();
 +		return null;
 +	} finally {
 +		if (id) host.surfaceExportStatus(id, true);
 +		if (path) await window.electronAPI.discardExportedTemp(path).catch(() => {});
++		if (audioPath) await window.electronAPI.discardExportedTemp(audioPath).catch(() => {});
 +	}
 +}
 diff --git a/src/lib/exporter/audioEncoder.ts b/src/lib/exporter/audioEncoder.ts
-index 82afbb6..914def2 100644
+index 82afbb6..f62da2f 100644
 --- a/src/lib/exporter/audioEncoder.ts
 +++ b/src/lib/exporter/audioEncoder.ts
 @@ -1,5 +1,7 @@
@@ -198895,10 +199291,10 @@ index 82afbb6..914def2 100644
 +			getClipSourceStartMs(clip) !== endMs || clip.endMs <= endMs
 +		) return clips;
 +		endMs = clip.endMs;
- 	}
++	}
 +	return endMs === Math.round(source.duration * 1000) ? undefined : clips;
 +}
- 
++
 +// Both MP4 pipelines share this choice. Desktop FFmpeg preserves AAC priming
 +// across cuts, but the Android host has no FFmpeg IPC. Check the offline
 +// mixer's possible channel counts before spending time rendering a split take.
@@ -198912,10 +199308,10 @@ index 82afbb6..914def2 100644
 +		!(await isAacAudioEncodingSupported(OFFLINE_AUDIO_SAMPLE_RATE, 1))
 +	) {
 +		throw new Error("This Android System WebView cannot encode edited AAC audio. Update WebView and try again.");
-+	}
+ 	}
 +	return false;
 +}
-+
+ 
 +export class AudioProcessor extends AudioTranscodeProcessor {
  	protected async passthroughAudioStream(
  		audioStream: ReadableStream<EncodedAudioChunk>,
@@ -198948,6 +199344,35 @@ index 82afbb6..914def2 100644
  	}
  
  	async renderEditedAudioTrack(
+@@ -285,5 +334,28 @@ export class AudioProcessor extends AudioTranscodeProcessor {
+ 		return this.renderToWavBlobChunked(prepared);
+ 	}
+ 
++	/** Render a clip-timeline audio track (cuts/trims/mutes) into an AAC-only muxer starting at 0 us. */
++	async renderClipTimelineAudioToMuxer(
++		videoUrl: string,
++		clipRegions: ClipRegion[],
++		muxer: Pick<VideoMuxer, "addAudioChunk">,
++		sourceAudioTrackSettings?: SourceAudioTrackSettings,
++		sourceAudioTrackSettingsByClip?: Record<string, SourceAudioTrackSettings>,
++	): Promise<void> {
++		const prepared = await this.prepareOfflineRender(
++			videoUrl,
++			[],
++			[],
++			[],
++			[],
++			undefined,
++			sourceAudioTrackSettings,
++			clipRegions,
++			sourceAudioTrackSettingsByClip,
++		);
++		if (this.cancelled) throw new Error("Export cancelled");
++		await this.renderAndEncodeChunked(prepared, muxer);
++	}
++
+ 	// Legacy trim-only path used when no speed regions are configured.
+ }
 diff --git a/src/lib/exporter/audioMediaProcessor.ts b/src/lib/exporter/audioMediaProcessor.ts
 index 3e4e11a..93433fe 100644
 --- a/src/lib/exporter/audioMediaProcessor.ts
@@ -199647,10 +200072,10 @@ index 17bb89f..3c0c732 100644
  				return {
  					success: false,
 diff --git a/src/lib/exporter/modernExportPrepare.ts b/src/lib/exporter/modernExportPrepare.ts
-index fdd8395..1932bc2 100644
+index fdd8395..4bd6a49 100644
 --- a/src/lib/exporter/modernExportPrepare.ts
 +++ b/src/lib/exporter/modernExportPrepare.ts
-@@ -1,11 +1,15 @@
+@@ -1,18 +1,22 @@
 -import { isAacAudioEncodingSupported } from "./audioEncoder";
 +import { AudioProcessor, needsFfmpegAudio, resolveAudioClipRegions } from "./audioEncoder";
 +import { androidDisplayName } from "@/lib/appDisplayName";
@@ -199668,6 +200093,14 @@ index fdd8395..1932bc2 100644
  import type { ModernExportAttempt, ModernExportFramePlan } from "./modernExportAttemptTypes";
  import { getNowMs, NATIVE_EXPORT_ENGINE_NAME } from "./modernExportConstants";
  import type { ModernExportHooks } from "./modernExportHooks";
+ import { cleanup } from "./modernExportResources";
+ import type { ModernExportSession } from "./modernExportSession";
+ import { FrameRenderer as ModernFrameRenderer } from "./modernFrameRenderer";
+-import { VideoMuxer } from "./muxer";
++import { AudioOnlyStreamMuxer, VideoMuxer } from "./muxer";
+ 
+ import { StreamingVideoDecoder } from "./streamingDecoder";
+ import type { ExportResult } from "./types";
 @@ -32,6 +36,7 @@ type Session = Pick<
  	ModernExportSession,
  	| "backpressureProfile"
@@ -199735,13 +200168,46 @@ index fdd8395..1932bc2 100644
  		width: session.config.width,
  		height: session.config.height,
  		preferredRenderBackend: control.retryWithWebgl
-@@ -349,11 +370,50 @@ export async function prepareExportAttempt(
+@@ -349,11 +370,83 @@ export async function prepareExportAttempt(
  
  	if (!useNativeEncoder) {
  		const hasAudio = nativeAudioPlan.audioMode !== "none";
 +		if (androidDisplayName && !shouldUseFfmpegAudioFallback) {
-+			const result = await trySurfaceExport(session, videoInfo, totalFrames, hasAudio,
-+				Sprite, scalePreviewBorderRadius, ModernFrameRenderer);
++			const prepareClipAudio = async () => {
++				const audioMuxer = new AudioOnlyStreamMuxer();
++				const processor = new AudioProcessor(videoInfo.embeddedAudioDelaySec);
++				session.browser.audioProcessor = processor;
++				let finalized = false;
++				try {
++					await audioMuxer.initialize();
++					await processor.renderClipTimelineAudioToMuxer(
++						session.config.videoUrl,
++						session.config.clipRegions ?? [],
++						audioMuxer,
++						session.config.sourceAudioTrackSettings,
++						session.config.sourceAudioTrackSettingsByClip,
++					);
++					const tempPath = await audioMuxer.finalize();
++					finalized = true;
++					return tempPath;
++				} finally {
++					if (session.browser.audioProcessor === processor) {
++						session.browser.audioProcessor = null;
++					}
++					if (!finalized) await audioMuxer.abortStream();
++					audioMuxer.destroy();
++				}
++			};
++			const result = await trySurfaceExport(
++				session,
++				videoInfo,
++				totalFrames,
++				hasAudio,
++				Sprite,
++				scalePreviewBorderRadius,
++				ModernFrameRenderer,
++				prepareClipAudio,
++			);
 +			if (result) return { kind: "complete", result };
 +		}
 +		if (deferAndroidEncoder) {
@@ -200813,7 +201279,7 @@ index b5a6e88..3968a5e 100644
  
  		if (candidatePath) {
 diff --git a/src/lib/exporter/muxer.ts b/src/lib/exporter/muxer.ts
-index 54e551c..2624dd1 100644
+index 54e551c..b9eb524 100644
 --- a/src/lib/exporter/muxer.ts
 +++ b/src/lib/exporter/muxer.ts
 @@ -9,6 +9,7 @@ import {
@@ -200881,6 +201347,84 @@ index 54e551c..2624dd1 100644
  		await this.output.finalize();
  
  		if (this.mode === "stream") {
+@@ -215,3 +222,77 @@ export class VideoMuxer {
+ 		}
+ 	}
+ }
++
++/** Audio-only MP4 stream writer used to feed prepared clip-timeline AAC to SurfaceTranscoder. */
++export class AudioOnlyStreamMuxer {
++	private output: Output | null = null;
++	private audioSource: EncodedAudioPacketSource | null = null;
++	private wroteAudio = false;
++	private streamSink: IpcStreamSink | null = null;
++
++	async initialize(): Promise<void> {
++		const sink = await openIpcExportStream();
++		this.streamSink = sink;
++		const streamId = sink.streamId;
++		const writableStream = new WritableStream<{
++			type: "write";
++			data: Uint8Array;
++			position: number;
++		}>({
++			async write(chunk) {
++				if (chunk.type !== "write") return;
++				await writeIpcExportStream(streamId, chunk.position, chunk.data);
++			},
++		});
++		const target = new StreamTarget(writableStream, {
++			chunked: true,
++			chunkSize: EXPORT_STREAM_CHUNK_BYTES,
++		});
++		this.output = new Output({
++			format: new Mp4OutputFormat({ fastStart: false }),
++			target,
++		});
++		this.audioSource = new EncodedAudioPacketSource("aac");
++		this.output.addAudioTrack(this.audioSource);
++		await this.output.start();
++	}
++
++	async addAudioChunk(chunk: EncodedAudioChunk, meta?: EncodedAudioChunkMetadata): Promise<void> {
++		if (!this.audioSource) throw new Error("Audio muxer not initialized");
++		const packet = EncodedPacket.fromEncodedChunk(chunk);
++		await this.audioSource.add(packet, meta);
++		this.wroteAudio = true;
++	}
++
++	async finalize(): Promise<string> {
++		if (!this.output) throw new Error("Audio muxer not initialized");
++		if (!this.wroteAudio) {
++			throw new Error("No audio was encoded for the trimmed timeline.");
++		}
++		await this.output.finalize();
++		const sink = this.streamSink;
++		if (!sink) throw new Error("Audio stream closed before finalization");
++		this.streamSink = null;
++		const closeResult = await closeIpcExportStream(sink.streamId);
++		return closeResult.tempPath;
++	}
++
++	async abortStream(): Promise<void> {
++		if (!this.streamSink) return;
++		try {
++			await closeIpcExportStream(this.streamSink.streamId, { abort: true });
++		} catch {
++			// Best-effort cleanup.
++		} finally {
++			this.streamSink = null;
++		}
++	}
++
++	destroy(): void {
++		this.output = null;
++		this.audioSource = null;
++		if (this.streamSink) {
++			void this.abortStream();
++		}
++	}
++}
 diff --git a/src/lib/exporter/nativeStaticLayoutBackground.test.ts b/src/lib/exporter/nativeStaticLayoutBackground.test.ts
 index 1182d07..af308d7 100644
 --- a/src/lib/exporter/nativeStaticLayoutBackground.test.ts
@@ -200915,7 +201459,7 @@ index 1182d07..af308d7 100644
  	});
  });
 diff --git a/src/lib/exporter/offlineAudioProcessor.ts b/src/lib/exporter/offlineAudioProcessor.ts
-index 0221de3..8ad2179 100644
+index 0221de3..b5587bc 100644
 --- a/src/lib/exporter/offlineAudioProcessor.ts
 +++ b/src/lib/exporter/offlineAudioProcessor.ts
 @@ -12,6 +12,7 @@ import {
@@ -200935,6 +201479,15 @@ index 0221de3..8ad2179 100644
  		} else if (resolvedPlan.playbackPaths.length > 0 || regionEntries.length > 0) {
  			sourceDurationSec = await this.getMediaDurationSec(videoUrl);
  		} else {
+@@ -231,7 +232,7 @@ export class OfflineAudioProcessor extends AudioMediaProcessor {
+ 	// instead of holding the entire output buffer in memory.
+ 	protected async renderAndEncodeChunked(
+ 		prepared: PreparedOfflineRender,
+-		muxer: VideoMuxer,
++		muxer: Pick<VideoMuxer, "addAudioChunk">,
+ 	): Promise<void> {
+ 		const { numChannels } = prepared;
+ 		const totalOutputSec = Math.max(prepared.outputDurationMs / 1000, 0.01);
 @@ -254,12 +255,31 @@ export class OfflineAudioProcessor extends AudioMediaProcessor {
  			return;
  		}

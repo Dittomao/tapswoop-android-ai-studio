@@ -5,6 +5,9 @@ package app.tapswoop.android
  */
 internal object SurfaceTranscoderPolicy {
     // MediaCodecInfo.CodecProfileLevel H.264 level bit flags (Annex A constants).
+    const val AVC_LEVEL_3 = 0x100
+    const val AVC_LEVEL_31 = 0x200
+    const val AVC_LEVEL_32 = 0x400
     const val AVC_LEVEL_4 = 0x800
     const val AVC_LEVEL_41 = 0x1000
     const val AVC_LEVEL_42 = 0x2000
@@ -15,6 +18,13 @@ internal object SurfaceTranscoderPolicy {
     const val AVC_LEVEL_61 = 0x40000
     const val AVC_LEVEL_62 = 0x80000
 
+    /**
+     * Chunk 0 runs the MediaMuxer + audio interleaving in parallel with chunk 1's
+     * spool write. Giving chunk 0 slightly fewer frames balances their finish
+     * times so neither thread idles before the spool merge.
+     */
+    const val DEFAULT_CHUNK0_SHARE = 0.45
+
     private data class LevelLimit(
         val flag: Int,
         val maxFs: Int,
@@ -24,6 +34,9 @@ internal object SurfaceTranscoderPolicy {
 
     // H.264 Annex A Table A-1 limits with High Profile 1.25x bitrate factor.
     private val HIGH_LEVELS = listOf(
+        LevelLimit(AVC_LEVEL_3, 1_620, 40_500L, 12_500_000),
+        LevelLimit(AVC_LEVEL_31, 3_600, 108_000L, 17_500_000),
+        LevelLimit(AVC_LEVEL_32, 5_120, 216_000L, 25_000_000),
         LevelLimit(AVC_LEVEL_4, 8_192, 245_760L, 25_000_000),
         LevelLimit(AVC_LEVEL_41, 8_192, 245_760L, 62_500_000),
         LevelLimit(AVC_LEVEL_42, 8_704, 522_240L, 62_500_000),
@@ -85,6 +98,7 @@ internal object SurfaceTranscoderPolicy {
         keyIntervalFrames: Int,
         maxChunks: Int,
         minFramesForParallel: Int = fps * 12,
+        chunk0Share: Double = DEFAULT_CHUNK0_SHARE,
     ): List<ChunkRange> {
         if (frameCount <= 0) return emptyList()
         if (maxChunks < 2 || fps <= 0 || frameCount < minFramesForParallel) {
@@ -94,12 +108,59 @@ internal object SurfaceTranscoderPolicy {
         if (gopFrames <= 0 || frameCount < gopFrames * 2) {
             return listOf(ChunkRange(0, frameCount))
         }
-        val rawMid = frameCount / 2
-        val mid = ((rawMid + gopFrames / 2) / gopFrames) * gopFrames
+        val safeShare = if (chunk0Share.isFinite()) chunk0Share.coerceIn(0.25, 0.75) else DEFAULT_CHUNK0_SHARE
+        val rawMid = (frameCount * safeShare).toInt()
+        val mid = ((rawMid + (gopFrames - 1) / 2) / gopFrames) * gopFrames
         if (mid < gopFrames || frameCount - mid < gopFrames) {
             return listOf(ChunkRange(0, frameCount))
         }
         return listOf(ChunkRange(0, mid), ChunkRange(mid, frameCount))
+    }
+
+    /** Validates a v2 trimmed-timeline source map and piece table. */
+    fun validateSourceMap(
+        sourceMap: DoubleArray,
+        sourceDurationUs: Long,
+        pieceStarts: IntArray,
+        frameCount: Int,
+    ) {
+        require(sourceDurationUs > 0L && sourceDurationUs <= 21_600_000_000L) {
+            "Invalid source duration: $sourceDurationUs"
+        }
+        require(sourceMap.size == frameCount) { "sourceMap size ${sourceMap.size} != $frameCount" }
+        require(pieceStarts.isNotEmpty() && pieceStarts[0] == 0) { "pieces must start at frame 0" }
+        for (i in 1 until pieceStarts.size) {
+            require(pieceStarts[i] > pieceStarts[i - 1] && pieceStarts[i] < frameCount) {
+                "Invalid piece start index ${pieceStarts[i]}"
+            }
+        }
+        val maxUs = sourceDurationUs.toDouble()
+        for (i in sourceMap.indices) {
+            val t = sourceMap[i]
+            require(t.isFinite() && t >= 0.0 && t <= maxUs) {
+                "sourceMap[$i]=$t out of [0, $maxUs]"
+            }
+            if (i > 0) {
+                require(t > sourceMap[i - 1]) {
+                    "sourceMap must be strictly increasing at $i ($t <= ${sourceMap[i - 1]})"
+                }
+            }
+        }
+    }
+
+    /** Clips global piece boundaries to [range], returning contiguous sub-ranges. */
+    fun subRangesForPieces(range: ChunkRange, pieceStarts: IntArray): List<ChunkRange> {
+        if (range.endFrame <= range.startFrame) return emptyList()
+        if (pieceStarts.isEmpty()) return listOf(range)
+        val result = ArrayList<ChunkRange>(pieceStarts.size)
+        for (i in pieceStarts.indices) {
+            val pStart = pieceStarts[i]
+            val pEnd = if (i + 1 < pieceStarts.size) pieceStarts[i + 1] else Int.MAX_VALUE
+            val s = maxOf(range.startFrame, pStart)
+            val e = minOf(range.endFrame, pEnd)
+            if (s < e) result.add(ChunkRange(s, e))
+        }
+        return result
     }
 
     fun framePtsUs(index: Int, fps: Int): Long =

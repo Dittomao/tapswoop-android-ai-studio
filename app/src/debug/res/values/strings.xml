@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_display_name">TapSwoop Debug</string>
+    <string name="telemetry_service_label">TapSwoop Debug tap tracking</string>
+    <string name="quick_tile_label">TapSwoop Debug</string>
+</resources>

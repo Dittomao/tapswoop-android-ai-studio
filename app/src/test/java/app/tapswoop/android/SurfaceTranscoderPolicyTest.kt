@@ -68,25 +68,53 @@ class SurfaceTranscoderPolicyTest {
     }
 
     @Test
+    fun selectsLevel3xFor720pEncodersWithoutLevel4() {
+        val level3 = listOf(
+            SurfaceTranscoderPolicy.AVC_LEVEL_3,
+            SurfaceTranscoderPolicy.AVC_LEVEL_31,
+            SurfaceTranscoderPolicy.AVC_LEVEL_32,
+        )
+        assertEquals(
+            SurfaceTranscoderPolicy.AVC_LEVEL_31,
+            SurfaceTranscoderPolicy.selectAvcHighLevel(level3, 1280, 720, 30, 8_000_000),
+        )
+        assertEquals(
+            SurfaceTranscoderPolicy.AVC_LEVEL_32,
+            SurfaceTranscoderPolicy.selectAvcHighLevel(level3, 1280, 720, 60, 12_000_000),
+        )
+        assertNull(
+            SurfaceTranscoderPolicy.selectAvcHighLevel(level3, 1920, 1080, 60, 20_000_000),
+        )
+    }
+
+    @Test
     fun splitsLongClipsOnGopBoundariesAndKeepsShortClipsSingle() {
         // Short 6s clip stays single chunk.
         assertEquals(
             listOf(SurfaceTranscoderPolicy.ChunkRange(0, 360)),
             SurfaceTranscoderPolicy.computeChunkRanges(360, 60, 150, maxChunks = 2),
         )
-        // 30s @ 60fps, ipf=3s (180f GOP) -> split cleanly at 900 (5*180).
+        // 30s @ 60fps, ipf=3s (180f GOP), default 45/55 share -> 720 (4*180) vs 1080.
+        assertEquals(
+            listOf(
+                SurfaceTranscoderPolicy.ChunkRange(0, 720),
+                SurfaceTranscoderPolicy.ChunkRange(720, 1800),
+            ),
+            SurfaceTranscoderPolicy.computeChunkRanges(1800, 60, 150, maxChunks = 2),
+        )
+        // Explicit 50/50 share still yields exact midpoint GOP split.
         assertEquals(
             listOf(
                 SurfaceTranscoderPolicy.ChunkRange(0, 900),
                 SurfaceTranscoderPolicy.ChunkRange(900, 1800),
             ),
-            SurfaceTranscoderPolicy.computeChunkRanges(1800, 60, 150, maxChunks = 2),
+            SurfaceTranscoderPolicy.computeChunkRanges(1800, 60, 150, maxChunks = 2, chunk0Share = 0.5),
         )
-        // 5-min @ 60fps, ipf=3s -> split at 9000 (50*180).
+        // 5-min @ 60fps, ipf=3s, default 45/55 -> 8100 (45*180) vs 9900.
         assertEquals(
             listOf(
-                SurfaceTranscoderPolicy.ChunkRange(0, 9000),
-                SurfaceTranscoderPolicy.ChunkRange(9000, 18000),
+                SurfaceTranscoderPolicy.ChunkRange(0, 8100),
+                SurfaceTranscoderPolicy.ChunkRange(8100, 18000),
             ),
             SurfaceTranscoderPolicy.computeChunkRanges(18000, 60, 150, maxChunks = 2),
         )
@@ -95,6 +123,42 @@ class SurfaceTranscoderPolicyTest {
             listOf(SurfaceTranscoderPolicy.ChunkRange(0, 1800)),
             SurfaceTranscoderPolicy.computeChunkRanges(1800, 60, 150, maxChunks = 1),
         )
+    }
+
+    @Test
+    fun validatesSourceMapAndClipsPiecesToChunkRanges() {
+        val map = doubleArrayOf(0.0, 16_666.0, 33_333.0, 2_000_000.0, 2_016_666.0, 2_033_333.0)
+        val pieces = intArrayOf(0, 3)
+        SurfaceTranscoderPolicy.validateSourceMap(map, 5_000_000L, pieces, 6)
+        assertEquals(
+            listOf(
+                SurfaceTranscoderPolicy.ChunkRange(0, 3),
+                SurfaceTranscoderPolicy.ChunkRange(3, 5),
+            ),
+            SurfaceTranscoderPolicy.subRangesForPieces(SurfaceTranscoderPolicy.ChunkRange(0, 5), pieces),
+        )
+        assertEquals(
+            listOf(SurfaceTranscoderPolicy.ChunkRange(3, 6)),
+            SurfaceTranscoderPolicy.subRangesForPieces(SurfaceTranscoderPolicy.ChunkRange(3, 6), pieces),
+        )
+        val rejects = listOf(
+            { SurfaceTranscoderPolicy.validateSourceMap(doubleArrayOf(0.0, 0.0), 100_000L, intArrayOf(0), 2) },
+            { SurfaceTranscoderPolicy.validateSourceMap(doubleArrayOf(10.0, 5.0), 100_000L, intArrayOf(0), 2) },
+            { SurfaceTranscoderPolicy.validateSourceMap(doubleArrayOf(-1.0, 5.0), 100_000L, intArrayOf(0), 2) },
+            { SurfaceTranscoderPolicy.validateSourceMap(doubleArrayOf(0.0, 200_000.0), 100_000L, intArrayOf(0), 2) },
+            { SurfaceTranscoderPolicy.validateSourceMap(doubleArrayOf(0.0, Double.NaN), 100_000L, intArrayOf(0), 2) },
+            { SurfaceTranscoderPolicy.validateSourceMap(doubleArrayOf(0.0, 10.0), 100_000L, intArrayOf(1), 2) },
+            { SurfaceTranscoderPolicy.validateSourceMap(doubleArrayOf(0.0, 10.0), 100_000L, intArrayOf(0, 2), 2) },
+        )
+        for (check in rejects) {
+            var threw = false
+            try {
+                check()
+            } catch (_: IllegalArgumentException) {
+                threw = true
+            }
+            assertTrue("expected IllegalArgumentException", threw)
+        }
     }
 
     @Test

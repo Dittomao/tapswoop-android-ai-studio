@@ -109,6 +109,12 @@ class NativeBridge(
     }
 
     @JavascriptInterface
+    fun startSurfaceExportWithAudio(video: String, plan: String, audioPath: String): String {
+        if (closed.get() || video.length > 8192 || plan.length > 1024 || audioPath.length > 1024) return ""
+        return surfaceExport.start(resolveMediaArg(video) ?: return "", plan, audioPath)
+    }
+
+    @JavascriptInterface
     fun surfaceExportStatus(id: String, cancel: Boolean): String =
         surfaceExport.status(id, cancel).toString()
 
@@ -354,6 +360,7 @@ class NativeBridge(
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         surfaceExport.close()
+        ExportForegroundService.setBridgeActive(appContext, false)
         activeImportCancel?.set(true)
         authScope.cancel()
         autoCaptions.release()

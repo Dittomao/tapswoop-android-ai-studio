@@ -14,6 +14,7 @@ import java.nio.ByteOrder
  * No paths, shader source or decoded video pixels come from the plan.
  */
 internal class SurfacePlan private constructor(header: JSONObject, input: DataInputStream) {
+    val version = header.getInt("version")
     val width = header.getInt("width")
     val height = header.getInt("height")
     val sourceWidth = header.getInt("sourceWidth")
@@ -24,6 +25,10 @@ internal class SurfacePlan private constructor(header: JSONObject, input: DataIn
     val keyInterval = header.getInt("keyInterval")
     val audio = header.getBoolean("audio")
     val audioDelayUs = header.getLong("audioDelayUs")
+    val sourceDurationUs: Long
+    val pieceStarts: IntArray
+    private val sourceMap: DoubleArray?
+    val hasSourceMap: Boolean get() = sourceMap != null
     val mask = rect(header.getJSONArray("mask"))
     val video = rect(header.getJSONArray("video"))
     val radius = header.getDouble("radius").toFloat()
@@ -33,17 +38,32 @@ internal class SurfacePlan private constructor(header: JSONObject, input: DataIn
     private val pictures: List<ByteArray>
 
     init {
-        require(header.getInt("version") == 1)
+        require(version == 1 || version == 2)
         require(width in 2..1920 && height in 2..1920 && width % 2 == 0 && height % 2 == 0)
         require(sourceWidth in 2..1920 && sourceHeight in 2..1920 && radius in 0f..960f)
         require(fps == 24 || fps == 30 || fps == 60)
         require(bitrate in 1_000_000..80_000_000 && keyInterval in 1..fps * 5)
-        require(frameCount in 1..216000 && audioDelayUs in 0..frameCount * 1_000_000L / fps)
+        require(frameCount in 1..216000)
+        val maxDelayUs = if (version == 2) 21_600_000_000L else frameCount * 1_000_000L / fps
+        require(audioDelayUs in 0..maxDelayUs)
         val positions = header.getJSONArray("shadows")
         require(positions.length() <= 2)
         shadows = List(positions.length()) { rect(positions.getJSONArray(it)) }
         poses = input.floats(frameCount * POSE_SIZE)
         for (i in poses.indices step POSE_SIZE) require(poses[i] in 0.1f..16f)
+        if (version == 2) {
+            sourceDurationUs = header.getLong("sourceDurationUs")
+            val piecesJson = header.getJSONArray("pieces")
+            require(piecesJson.length() in 1..50_000)
+            pieceStarts = IntArray(piecesJson.length()) { piecesJson.getInt(it) }
+            val map = input.doubles(frameCount)
+            SurfaceTranscoderPolicy.validateSourceMap(map, sourceDurationUs, pieceStarts, frameCount)
+            sourceMap = map
+        } else {
+            sourceDurationUs = 0L
+            pieceStarts = intArrayOf(0)
+            sourceMap = null
+        }
         val marks = header.getInt("circles")
         require(marks in 0..200000)
         circles = input.floats(marks * CIRCLE_SIZE)
@@ -60,6 +80,9 @@ internal class SurfacePlan private constructor(header: JSONObject, input: DataIn
         require(input.read() == -1)
     }
 
+    fun sourceTimeUs(outputIndex: Int): Double =
+        sourceMap?.get(outputIndex) ?: (outputIndex * 1_000_000.0 / fps)
+
     fun picture(index: Int): Bitmap {
         val bytes = pictures[index]
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -75,6 +98,7 @@ internal class SurfacePlan private constructor(header: JSONObject, input: DataIn
     companion object {
         const val POSE_SIZE = 9
         const val CIRCLE_SIZE = 7
+        private const val MAX_HEADER_BYTES = 256 * 1024
 
         private fun rect(values: JSONArray): FloatArray {
             val result = FloatArray(4) { values.getDouble(it).toFloat() }
@@ -91,9 +115,18 @@ internal class SurfacePlan private constructor(header: JSONObject, input: DataIn
             return values
         }
 
+        private fun DataInputStream.doubles(count: Int): DoubleArray {
+            val bytes = ByteArray(count * 8)
+            readFully(bytes)
+            val values = DoubleArray(count)
+            ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asDoubleBuffer().get(values)
+            require(values.all { it.isFinite() })
+            return values
+        }
+
         fun read(file: File): SurfacePlan = DataInputStream(file.inputStream().buffered()).use { input ->
             val length = Integer.reverseBytes(input.readInt())
-            require(length in 1..4096)
+            require(length in 1..MAX_HEADER_BYTES)
             val header = ByteArray(length).also(input::readFully)
             SurfacePlan(JSONObject(String(header, Charsets.UTF_8)), input)
         }

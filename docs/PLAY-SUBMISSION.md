@@ -87,20 +87,23 @@ Nord 5 on 2026-12-25 (opens Privacy Policy in Chrome).
 
 ## Release artifact to upload
 
-- **2026-12-27 final artifacts (`feat/fast-surface-export`: hardware GPU SurfaceTranscoder with QTI low-latency, priority=0, GOP-aligned 2-chunk parallel encoding + hidden preview video fix + Pixi Ticker.system idle fix + Export Studio static reveal + centered Cut Room cancel dialog & themed toast):**
+- **2026-12-27 final artifacts (`feat/fast-surface-export`: GPU `SurfacePlan` v2 trims/cuts/mutes, `FileChannel` spool merge + `45/55` split, 30-min FGS-protected background export, `KEY_ALLOW_FRAME_DROP=0` + chunk-1 internal retry, Android `1:1`/`4:5` short-edge tier cap, centered toast `×`, hidden skeleton shimmer stop, `autoLoad: false` preview fix, `TapSwoop Debug` label):**
   - Upload target: `app/build/outputs/bundle/release/app-release.aab`
-    (`23,264,444` bytes, SHA-256
-    `30F503BC2C742032FCE2386465AB6ACA9B614CF3BADDBA1826CB264B616C0C72`)
+    (`23,273,631` bytes, SHA-256
+    `18E700B94A914CBEB51C3C2C3A5077A6B842B8BA4285EA214CCAB2445B7F44D0`)
   - Local test APK: `app/build/outputs/apk/release/app-release.apk`
-    (`26,900,668` bytes, SHA-256
-    `DD598654090134762AFFED15FC0F8C99A61C8C57F009C300F2412842C7859162`)
+    (`26,902,856` bytes, SHA-256
+    `D35FE64961E49D003672A7798807696872E4789A0A41C56EE34FFD91A10FBABB`)
   - Built with `.\gradlew.bat --offline :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease :app:bundleRelease -x :app:uploadCrashlyticsMappingFileRelease`
-    (`BUILD SUCCESSFUL in 2m 48s`; `update-exporter.mjs --check`, Vitest `24/24`
-    incl. `EditorExportCard.test.tsx`, `verify-cut-room-ui.mjs --save-recovery`,
-    and patch reverse-check `exit 0`; `apksigner` v2 Verifies). Verified live
-    on Nord 5 (`b4ba93a8`).
-- Supersedes earlier 2026-12-27 (`BD5D2AF6…174` / `BCA50AA4…5E76`) and 2026-12-26
-  (`34B7D5A2…0939` / `4A5A7788…2B91`) artifacts.
+    (`BUILD SUCCESSFUL in 2m 51s`; `update-exporter.mjs --check`, bridge+demux
+    `63/63`, parity `--strict` `137/208`, `tsc --noEmit` clean, Vitest
+    `310/310` across 22 files, JVM `394/394`, `lintDebug` `0` errors / `75`
+    warnings, patch reverse-check `exit 0`; `apksigner` v2 Verifies;
+    `jarsigner -verify` `jar verified.`). Verified live and installed on Nord 5
+    (`b4ba93a8`, clean launch, 0 crashes/ANRs).
+- Supersedes earlier 2026-12-27 (`30F503BC…0C72` / `DD598654…9162`,
+  `BD5D2AF6…174` / `BCA50AA4…5E76`) and 2026-12-26 (`34B7D5A2…0939` /
+  `4A5A7788…2B91`) artifacts.
 - Signed with the TapSwoop upload key:
   - SHA-1 `92:70:D0:EA:BB:7F:F4:C6:E4:70:50:0D:F9:A9:EF:F4:0A:F2:6F:97`
   - SHA-256 `B8:41:28:89:8E:8C:6D:AC:74:B7:3B:20:66:BE:E0:B8:64:24:67:A8:67:08:24:4B:4E:B8:E6:9E:63:61:C9:13`
