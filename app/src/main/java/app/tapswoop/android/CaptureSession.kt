@@ -755,6 +755,9 @@ object CaptureSession {
         } ?: return CompletableFuture.completedFuture(failure("No screen recording is active"))
 
         if (phase != Phase.FINALIZING) phase = Phase.FINALIZING
+        // Freeze the HUD counter and show "Saving…" now, not when the file
+        // join finishes seconds later: the stop must look accepted at once.
+        SileoOverlay.showFinishing()
         val context = AppHost.applicationContext()
         TapSwoopTileService.requestRefresh(context)
         if (context == null) {
@@ -916,6 +919,9 @@ object CaptureSession {
      */
     fun onStopFromTray() {
         if (!isRecording()) return
+        // Acknowledge the stop immediately — the renderer-wait path can take
+        // up to the 2.5 s fallback delay before the real stop begins.
+        SileoOverlay.showFinishing()
         if (openEditorOnStop) {
             // Overlay takes stay on the editor surface (which has no tray-stop
             // listener), so stop right away instead of waiting out the fallback.
@@ -939,6 +945,7 @@ object CaptureSession {
         lastError = message
         noteDiag("interrupted: $message")
         if (!isRecording()) return
+        SileoOverlay.showFinishing()
         if (openEditorOnStop) {
             notifyUser(message)
             stopAsync()

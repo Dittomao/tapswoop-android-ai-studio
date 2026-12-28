@@ -894,22 +894,27 @@ class MainActivity : ComponentActivity() {
                 onRecordingStarted = { runOnUiThread { enterRecordingChrome() } },
                 onRecordingStopped = {
                     runOnUiThread {
-                        SileoOverlay.hide()
+                        // Remove the HUD before bringing the task forward: a
+                        // queued hide let the pill/panel float over the editor
+                        // transition and flicker.
+                        SileoOverlay.hideNow()
                         resumeWebView()
                         exitRecordingChrome()
-                        returnToForeground()
                         // A native fallback stop (notification/HUD Stop with a
                         // paused or absent page) queues the finished take as
                         // recoverable. Adopt it here, in the already-running
                         // activity, instead of leaving it for the next cold
                         // start — claim-guarded so the JS stop path and the
-                        // finished hook below cannot adopt it twice.
+                        // finished hook below cannot adopt it twice. Start the
+                        // editor reload before moving the task forward so page
+                        // load overlaps the task-switch animation.
                         CaptureSession.peekRecoverable()?.let { adoptRecoveredRecording(it) }
+                        returnToForeground()
                     }
                 },
                 onRecordingFinished = { file ->
                     runOnUiThread {
-                        SileoOverlay.hide()
+                        SileoOverlay.hideNow()
                         resumeWebView()
                         adoptRecoveredRecording(file)
                     }
@@ -950,10 +955,15 @@ class MainActivity : ComponentActivity() {
         current.adoptRecording(file)
         // The Home lives inside the editor surface, so setting the same
         // surface is a no-op. Reload explicitly so the editor hydrates
-        // from the adopted recording.
+        // from the adopted recording. This handler is already on the main
+        // thread; load immediately instead of queueing another frame behind
+        // the task switch.
         surface = SURFACE_EDITOR
-        webView.post {
-            if (!isDestroyed) webView.loadUrl(surfaceUrl(SURFACE_EDITOR, "editor"))
+        val url = surfaceUrl(SURFACE_EDITOR, "editor")
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (!isDestroyed) webView.loadUrl(url)
+        } else {
+            webView.post { if (!isDestroyed) webView.loadUrl(url) }
         }
     }
 

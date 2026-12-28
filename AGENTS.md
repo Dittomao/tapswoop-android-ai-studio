@@ -991,3 +991,31 @@ OEM reliability guidance / Oplus status-bar notice. Details and evidence are in
   `Movies/TapSwoop/20261228-171051-5eab28.mp4` test export removed; older
   gallery files left untouched. See the final hardening state above for the
   latest install/cleanup.
+
+## HUD Stop responsiveness fix (2026-12-29)
+
+- Stop in the recording HUD now acknowledges immediately: `showFinishing()`
+  freezes the counter and swaps the pill to `Saving…`, hides the controls panel
+  and blocks pill taps from reopening it while finalize runs. `CaptureSession`
+  calls it from `stopAsyncInternal`, `onStopFromTray` and
+  `onCaptureInterrupted`; panel buttons add `VIRTUAL_KEY` haptics.
+- `SileoOverlay.hideNow()` hides synchronously before `returnToForeground()`,
+  and `adoptRecoveredRecording` starts the editor `loadUrl` before moving the
+  task forward. `joinSegments` logs join time and sample count.
+- Verified on Nord 5 with debug over YouTube (33.2 s take): `Saving…` pill by
+  +0.25 s, extra pill tap during save did not reopen the panel, editor loaded
+  and played the clip (`paused=false`, 33.16 s), no overlay windows after
+  handoff, no page errors/ANR/crash; screenshots in ignored
+  `dev/verification/hud-stop-check/`. Final gates: bridge `53/53`, parity
+  `137/208`, gate Vitest `161/161` (7 files), `tsc` clean, JVM `433/433`, lint
+  `0` errors / `69` warnings, `update-exporter --check` OK, patch reverse-check
+  OK, `apksigner` v2 and `zipalign -P 16` OK.
+- Artifacts supersede the 2026-12-28 hardening hashes: AAB `22,432,608` B
+  SHA-256 `0510ACB833AF874C846869FFCAB5AFAE97D36B462FA02190D190C8C0A6D603CB`;
+  APK `26,034,388` B SHA-256
+  `B636E5250B906C9470B77E503BA2DCF8903715FE773210BA0058D72884C4B70A`.
+- Phone state (2026-12-29): signed release installed over the existing install
+  on `b4ba93a8`; only `app.tapswoop.android` (debug uninstalled); dark Home,
+  user's 0:27 project intact, Tap focus on, overlay allow, display override
+  `1080x2378@480`, timeout `1800000`, `screen_sharing_protection` unset;
+  gallery untouched.

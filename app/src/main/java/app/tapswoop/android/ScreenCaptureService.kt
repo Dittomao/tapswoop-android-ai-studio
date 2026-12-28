@@ -1987,6 +1987,7 @@ class ScreenCaptureService : Service() {
             Log.w(TAG, "no encoded samples; nothing to write")
             return false
         }
+        val joinStartMs = SystemClock.elapsedRealtime()
         target.parentFile?.mkdirs()
 
         val muxer = MediaMuxer(target.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
@@ -2210,6 +2211,11 @@ class ScreenCaptureService : Service() {
             runCatching { muxer.release() }
         }
         if (writtenSamples == 0) return false
+        Log.i(
+            TAG,
+            "joined ${usable.size} segment(s) in ${SystemClock.elapsedRealtime() - joinStartMs}ms " +
+                "($writtenSamples samples, ${target.length()} bytes)",
+        )
         if (stalled > 0) {
             // Do not delete the only copy of the frames that missed the deadline.
             // The scratch directory is process-local and the next take clears

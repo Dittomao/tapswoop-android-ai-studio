@@ -2027,3 +2027,55 @@ sources, matrix and evidence live in
   `aapt2` shows camera/mic/screen.portrait as `uses-feature-not-required`.
   Final release installed over existing data on the Nord 5 and launched to dark
   Home with the display override `1080x2378@480` intact.
+
+## HUD Stop responsiveness fix (2026-12-29)
+
+A Nord 5 test of the release build (`recording-20261228-230140.mp4`, 27.66 s,
+44.9 MB) showed Stop in the in-take HUD looked dead for seconds: the controls
+panel disappeared, the pill counter kept ticking, and a second pill tap
+reopened the panel just before the editor opened. Logcat: Stop tap at
+23:01:40.234; the single-segment remux ran 23:01:40.671 -> 23:01:44.237
+(3.5 s, ~3,000 samples including audio); the second pill tap at 23:01:44.306
+re-added the panel 15 ms before the handoff. The service never dispatched
+`tapswoop-recording-stopped`, so the native timer only stopped when the HUD
+was removed at finalize end; `SileoOverlay.hide()` also queued behind
+`returnToForeground()`, letting the panel sit over the editor transition.
+
+- `SileoOverlay.showFinishing()` acknowledges Stop immediately: freezes the
+  native HUD clock at the stop instant, swaps the pill to a matching
+  `Saving…` pill (same 92 x 48 dp window, 30 dp rounded pill, border and
+  colors), hides the controls panel, and sets `hudFinishingForTake` so pill
+  taps / `hudPanel` / `hudStop` cannot reopen the panel until the next take.
+  HUD panel buttons also perform `VIRTUAL_KEY` haptic feedback.
+- `CaptureSession.stopAsyncInternal`, `onStopFromTray` and
+  `onCaptureInterrupted` call `showFinishing()` as soon as stop is requested
+  (covers HUD Stop, notification/tile Stop and renderer-owned stops).
+- `SileoOverlay.hideNow()` hides synchronously on main; MainActivity's
+  `onRecordingStopped` / `onRecordingFinished` call it before
+  `returnToForeground()`, start the editor `loadUrl` before moving the task
+  forward, and no longer queue an extra frame for the reload.
+- `joinSegments` logs `joined N segment(s) in Xms (... samples, ... bytes)`
+  so save latency is visible in device logs/bug reports.
+
+Verified on the Nord 5 with the debug package over YouTube, 33.2 s take:
+Stop -> `Saving…` pill visible in the +0.25 s screenshot and frozen; an extra
+pill tap while saving left one overlay window (no panel); join completed in
+2.0 s (823 samples) in one run and 6.2 s (940 samples, debug JIT) in another;
+the editor reloaded, hydrated the clip and played it (`video.paused=false`,
+`currentTime=1.42`, duration 33.16 s); no overlay windows after handoff, no
+page errors, no ANR/crash (screenshots in ignored
+`dev/verification/hud-stop-check/`). The signed release APK was then installed
+over the existing release on the Nord 5: dark Home launched with the user's
+0:27 project intact, Tap focus on, overlay permission allow, display override
+`1080x2378@480`, timeout `1800000`, `screen_sharing_protection` unset; the
+debug package was uninstalled and the gallery was left untouched.
+
+Final gates (2026-12-29): bridge `53/53`, strict parity `137/208` (0 drift),
+gate Vitest `161/161` (7 files; renderer untouched), `tsc --noEmit` clean, JVM
+`433/433`, lint `0` errors / `69` warnings, `update-exporter.mjs --check` OK,
+patch reverse-check OK, `apksigner` v2 upload cert verified,
+`zipalign -c -P 16` OK, `aapt2` camera/mic/screen.portrait
+`uses-feature-not-required`. Signed `app-release.aab` `22,432,608` B SHA-256
+`0510ACB833AF874C846869FFCAB5AFAE97D36B462FA02190D190C8C0A6D603CB`;
+`app-release.apk` `26,034,388` B SHA-256
+`B636E5250B906C9470B77E503BA2DCF8903715FE773210BA0058D72884C4B70A`.

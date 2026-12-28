@@ -8,13 +8,16 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -30,6 +33,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.core.content.ContextCompat
@@ -105,6 +109,7 @@ object SileoOverlay {
     private const val HUD_PANEL_WIDTH_DP = 268
     private const val HUD_PANEL_WIDTH_WITH_MIC_DP = 324
     private const val HUD_PANEL_HEIGHT_DP = 64
+    private const val HUD_SAVING_LABEL = "Saving…"
 
     private const val INITIAL_BODY_HEIGHT_DP = 292
 
@@ -115,6 +120,7 @@ object SileoOverlay {
         val root: OverlayRoot,
         val webView: WebView?,
         val hudTimer: HalogenTimerView? = null,
+        val hudSaving: TextView? = null,
         val baseUrl: String,
         /** Width of the expanded body, in pixels. */
         var bodyWidth: Int,
@@ -158,6 +164,12 @@ object SileoOverlay {
 
     @Volatile
     private var hudDismissedForTake = false
+
+    // True once Stop was accepted for this take and the file is being
+    // finalized. The timer is frozen, "Saving…" is shown, and taps on the
+    // pill cannot reopen the controls panel while the save runs.
+    @Volatile
+    private var hudFinishingForTake = false
 
     // The controls panel is a separate small window: the pill never resizes,
     // so tapping it cannot move or distort the pill (the expand jump).
@@ -333,6 +345,7 @@ object SileoOverlay {
         val app = context.applicationContext
         main.post {
             hudDismissedForTake = false
+            hudFinishingForTake = false
             hudAccumMs = 0L
             hudSinceMs = SystemClock.uptimeMillis()
             hudPausedUi = false
@@ -343,6 +356,8 @@ object SileoOverlay {
             }
             val current = host
             if (current != null && !current.finished.get() && current.systemWindow && current.hudTimer != null) {
+                current.hudSaving?.visibility = View.GONE
+                current.hudTimer.visibility = View.VISIBLE
                 dispatchRecordingEventLocked(current, "tapswoop-recording-started")
                 return@post
             }
@@ -350,6 +365,33 @@ object SileoOverlay {
             // capture never holds a second WebView renderer in RAM.
             hideLocked()
             createNativeHudHostLocked(app)
+        }
+    }
+
+    /**
+     * Acknowledges Stop the instant it is accepted: the counter freezes and
+     * the pill switches to "Saving…" while the recording is finalized. Without
+     * this, the several-second remux looked like a dead Stop button and the
+     * counter kept ticking over the recorded app.
+     */
+    fun showFinishing() {
+        main.post {
+            if (hudFinishingForTake) return@post
+            hudFinishingForTake = true
+            hideHudPanel(immediate = true)
+            val current = host ?: return@post
+            if (current.finished.get()) return@post
+            // Freeze the native clock at the exact stop instant so a later
+            // re-attach or state query cannot resume counting.
+            val elapsed = hudElapsedNowMs()
+            hudAccumMs = elapsed
+            hudSinceMs = 0L
+            hudPausedUi = true
+            val timer = current.hudTimer ?: return@post
+            timer.elapsedMs = elapsed
+            timer.pause()
+            timer.visibility = View.GONE
+            current.hudSaving?.visibility = View.VISIBLE
         }
     }
 
@@ -372,19 +414,29 @@ object SileoOverlay {
         main.post { hideLocked() }
     }
 
+    /**
+     * Hides the overlay immediately when already on the main thread, so the
+     * editor handoff can remove the HUD *before* bringing the task forward
+     * instead of letting it float over the transition.
+     */
+    fun hideNow() {
+        if (Looper.myLooper() == Looper.getMainLooper()) hideLocked() else main.post { hideLocked() }
+    }
+
     // ------------------------------------------------------------------ //
     // Recording controls panel (separate window, pill never resizes)
     // ------------------------------------------------------------------ //
 
     fun toggleHudPanel() {
         main.post {
+            if (hudFinishingForTake) return@post
             if (hudPanelRoot != null) hideHudPanel(immediate = false) else showHudPanel()
         }
     }
 
     private fun showHudPanel() {
         val entry = host ?: return
-        if (!entry.systemWindow || entry.finished.get() || hudPanelRoot != null) return
+        if (!entry.systemWindow || entry.finished.get() || hudPanelRoot != null || hudFinishingForTake) return
         val app = entry.root.context.applicationContext
         val density = app.resources.displayMetrics.density
         fun dp(value: Float): Int = (value * density).roundToInt()
@@ -586,7 +638,12 @@ object SileoOverlay {
             minimumWidth = 0
             stateListAnimator = null
             setPadding(0, 0, 0, 0)
-            setOnClickListener { onClick() }
+            setOnClickListener {
+                // Immediate tactile acknowledgment for Stop/Pause/etc., since
+                // this panel floats over another app.
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                onClick()
+            }
         }
     }
 
@@ -633,6 +690,28 @@ object SileoOverlay {
             setOnClickListener { toggleHudPanel() }
             elapsedMs = hudElapsedNowMs()
             if (hudPausedUi) pause() else start()
+            if (hudFinishingForTake) visibility = View.GONE
+        }
+        val density = app.resources.displayMetrics.density
+        val saving = TextView(app).apply {
+            text = HUD_SAVING_LABEL
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            includeFontPadding = false
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            isClickable = true
+            contentDescription = "Saving recording"
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(Color.rgb(0x19, 0x17, 0x1F))
+                cornerRadius = (HUD_PILL_HEIGHT_DP / 2f) * density
+                setStroke((1f * density).roundToInt(), Color.rgb(0x53, 0x51, 0x59))
+            }
+            visibility = if (hudFinishingForTake) View.VISIBLE else View.GONE
         }
 
         val root = OverlayRoot(
@@ -660,6 +739,14 @@ object SileoOverlay {
                     Gravity.CENTER,
                 ),
             )
+            addView(
+                saving,
+                FrameLayout.LayoutParams(
+                    dp(app, HUD_COMPACT_WIDTH_DP - 12),
+                    dp(app, HUD_PILL_HEIGHT_DP),
+                    Gravity.CENTER,
+                ),
+            )
         }
 
         val entry = Host(
@@ -667,6 +754,7 @@ object SileoOverlay {
             root = root,
             webView = null,
             hudTimer = timer,
+            hudSaving = saving,
             baseUrl = lastBaseUrl.orEmpty(),
             bodyWidth = hudWidth,
         ).apply {
@@ -1526,7 +1614,9 @@ object SileoOverlay {
         @JavascriptInterface
         fun hudStop() {
             main.post {
-                if (host === entry && !entry.finished.get()) CaptureSession.onStopFromTray()
+                if (host === entry && !entry.finished.get() && !hudFinishingForTake) {
+                    CaptureSession.onStopFromTray()
+                }
             }
         }
 
@@ -1541,7 +1631,7 @@ object SileoOverlay {
 
         @JavascriptInterface
         fun hudPanel() {
-            if (host === entry) toggleHudPanel()
+            if (host === entry && !hudFinishingForTake) toggleHudPanel()
         }
 
         private fun startRecording(entry: Host, microphone: Boolean, systemAudio: Boolean) {

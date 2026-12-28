@@ -87,6 +87,35 @@ Nord 5 on 2026-12-25 (opens Privacy Policy in Chrome).
 
 ## Release artifact to upload
 
+- **2026-12-29 HUD stop responsiveness fix (supersedes the 2026-12-28
+  device-compatibility hardening artifacts immediately below; same
+  `feat/device-compatibility` branch; instant frozen `Saving…` HUD state, panel
+  tap guard during finalize, synchronous HUD removal/editor load before task
+  switch):**
+  - Upload target: `app/build/outputs/bundle/release/app-release.aab`
+    (`22,432,608` bytes, SHA-256
+    `0510ACB833AF874C846869FFCAB5AFAE97D36B462FA02190D190C8C0A6D603CB`)
+  - Local test APK: `app/build/outputs/apk/release/app-release.apk`
+    (`26,034,388` bytes, SHA-256
+    `B636E5250B906C9470B77E503BA2DCF8903715FE773210BA0058D72884C4B70A`)
+  - Built with `.\gradlew.bat --offline :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease :app:bundleRelease`
+    (`BUILD SUCCESSFUL`; bridge `53/53`, parity `--strict` `137/208`, gate
+    Vitest `161/161` (7 files; renderer untouched), `tsc --noEmit` clean, JVM
+    `433/433`, lint `0` errors / `69` warnings, `update-exporter.mjs --check`
+    OK, patch reverse-check OK, `apksigner` v2 upload cert verified,
+    `zipalign -c -P 16` OK, `aapt2` camera/mic/screen.portrait
+    `uses-feature-not-required`).
+  - Nord 5 verification (debug over YouTube, 33.2 s take): Stop showed a frozen
+    `Saving…` pill by +0.25 s; an extra pill tap while saving did not reopen the
+    panel (1 overlay window before/after); join took 2.0 s (823 samples) in one
+    run and 6.2 s (940 samples, debug JIT) in another; editor reloaded,
+    hydrated and played the clip (`video.paused=false`, `currentTime=1.42`,
+    duration 33.16 s); no overlay windows after handoff, no page errors and no
+    ANR/crash; screenshots in ignored `dev/verification/hud-stop-check/`.
+    Signed release APK installed over the existing release on the Nord 5 (dark
+    Home, user's 0:27 project intact, Tap focus on, overlay allow, display
+    override `1080x2378@480`, timeout `1800000`,
+    `screen_sharing_protection` unset; debug uninstalled).
 - **2026-12-28 device-compatibility hardening artifacts (supersedes the
   device-compatibility artifacts immediately below; same `feat/device-compatibility`
   branch with WebView/provider update routes, WebView init failure gate/probe
