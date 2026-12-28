@@ -943,7 +943,8 @@ OEM reliability guidance / Oplus status-bar notice. Details and evidence are in
   (see `docs/COMMANDS.md`). `dev/verification/` remains ignored.
 - **Phone state (after cleanup):** debug package uninstalled; signed release
   reinstalled fresh (onboarding 1/6) with accessibility service and overlay
-  appop restored; display override reset to physical 1272x2800@560; screen
+  appop restored; display override restored to the user's 1080x2378@480
+  (not reset to physical 1272x2800@560); screen
   timeout restored to 1,800,000 ms; `screen_sharing_protection` unset (default
   on); `Movies/TapSwoop/20261228-171051-5eab28.mp4` test export removed; older
   gallery files left untouched.

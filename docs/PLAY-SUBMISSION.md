@@ -116,7 +116,8 @@ Nord 5 on 2026-12-25 (opens Privacy Policy in Chrome).
     Signed release APK reinstalled fresh and launched through the WebView gate:
     dark Home alert reliability button, Settings -> Recording card and sheet
     render; Back closes the sheet then Settings. Debug package uninstalled;
-    display override reset (physical 1272x2800@560); timeout restored to
+    display override restored to the user's 1080x2378@480 (not reset to physical
+    1272x2800@560); timeout restored to
     1,800,000 ms; `screen_sharing_protection` back to unset; release
     accessibility service + overlay appop restored.
 - **2026-12-27/28 v3 artifacts (`feat/fast-surface-export`: post-recording

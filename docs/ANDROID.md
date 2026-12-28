@@ -1969,7 +1969,8 @@ Pre-release hardening for varied Android devices; all changes are on
   -verify` exits 0). Signed release installed fresh on the Nord 5 launched
   through the WebView gate without blocking and showed the dark Home alert
   reliability button, Settings -> Recording card and sheet; Back closed the
-  sheet then Settings. Debug package was uninstalled, display override reset to
-  physical `1272x2800@560`, timeout restored to 1,800,000 ms,
+  sheet then Settings. Debug package was uninstalled, display override restored
+  to the user's `1080x2378@480` (not reset to physical `1272x2800@560`), timeout
+  restored to 1,800,000 ms,
   `screen_sharing_protection` back to unset, and release accessibility/overlay
   restored.
