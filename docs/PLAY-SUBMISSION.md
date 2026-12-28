@@ -87,6 +87,38 @@ Nord 5 on 2026-12-25 (opens Privacy Policy in Chrome).
 
 ## Release artifact to upload
 
+- **2026-12-28 device-compatibility artifacts (`feat/device-compatibility`:
+  optional camera/mic hardware, WebView compatibility gate, screen-awake
+  recording, budget-phone export fallback, OEM reliability guide, Oplus
+  status-bar notice; supersedes the 2026-12-27/28 v3 artifacts below):**
+  - Upload target: `app/build/outputs/bundle/release/app-release.aab`
+    (`22,418,169` bytes, SHA-256
+    `F832FB47ECD0766FECF86DD42D12185F56CD52DB3F3B5CD9413CA3DCC62DF00F`)
+  - Local test APK: `app/build/outputs/apk/release/app-release.apk`
+    (`26,034,140` bytes, SHA-256
+    `5631EE8F4A4843FDB821C4BB13DD4671597C36E3F37657F54B9F5D4BCDD642D9`)
+  - Built with `.\gradlew.bat --offline :app:testDebugUnitTest :app:lintDebug :app:assembleRelease :app:bundleRelease`
+    (`BUILD SUCCESSFUL`; `update-exporter.mjs --check` OK, bridge `53/53`,
+    parity `--strict` `137/208`, `tsc --noEmit` clean, focused Vitest `279/279`
+    across 12 files, JVM `430/430`, `lintDebug` `0` errors / `68` warnings,
+    `verify-cut-room-ui.mjs --save-recovery` (360/390/430 + deletion + save
+    recovery), `verify-onboarding-ui.mjs`, `verify-recorder-ui.mjs`,
+    `verify-export-frames.mjs` (+ `--surface-fallback`) all pass; patch
+    `10,906,840` B, `CR: 0`, reverse + clean-apply checks OK; `apksigner` v2
+    Verifies upload cert, `zipalign -c -P 16` OK, `jarsigner -verify` exits 0).
+  - Nord 5 (`b4ba93a8`, `CPH2707_16.0.5.1302`) checks: `verify-keep-awake.mjs`
+    (HUD `KEEP_SCREEN_ON` + service wake lock, 22 s past 15 s timeout awake and
+    capture active, released on stop), `verify-reliability-ui.mjs` (status
+    fields, light/dark sheet, focus, Back/backdrop/Escape, status-bar scroll,
+    App info intent, fallback copy, invalid target), `verify-oplus-workaround.mjs`
+    (workaround off/on markers + raw MP4), `verify-audio-export.mjs --phone --motion`
+    (H.264 864x1920 60 fps/240 frames + AAC via `OMX.qcom.video.encoder.avc`).
+    Signed release APK reinstalled fresh and launched through the WebView gate:
+    dark Home alert reliability button, Settings -> Recording card and sheet
+    render; Back closes the sheet then Settings. Debug package uninstalled;
+    display override reset (physical 1272x2800@560); timeout restored to
+    1,800,000 ms; `screen_sharing_protection` back to unset; release
+    accessibility service + overlay appop restored.
 - **2026-12-27/28 v3 artifacts (`feat/fast-surface-export`: post-recording
   preview glitch fix, GPU `SurfaceTranscoder` v3 w/ `MuxerWriter` +
   `AudioPassthrough` negative-PTS priming fix + overlays/webcam/speed/audio/HEVC-SDR,

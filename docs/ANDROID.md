@@ -1954,3 +1954,22 @@ Pre-release hardening for varied Android devices; all changes are on
   the device is in the Oplus family; the toggle-off workaround was verified on
   `CPH2707_16.0.5.1302(EX01)` (see
   [ONEPLUS-SYSTEMUI-REPRO.md](ONEPLUS-SYSTEMUI-REPRO.md#2026-12-28-follow-up-firmware-1302-and-screen-sharing-protection)).
+- **Final gates and signed artifacts (2026-12-28):** bridge `53/53`, strict
+  parity `137/208`, focused Vitest `279/279` (12 files), `tsc --noEmit` clean,
+  JVM `430/430`, `lintDebug` `0` errors / `68` warnings,
+  `update-exporter.mjs --check` OK, packaged Chrome verifiers
+  (`verify-cut-room-ui --save-recovery` at 360/390/430, `verify-onboarding-ui`,
+  `verify-recorder-ui`, `verify-export-frames` + `--surface-fallback`) pass,
+  patch `10,906,840` B LF, reverse-check and clean-pinned-checkout apply pass.
+  Signed release: `app-release.aab` `22,418,169` B SHA-256
+  `F832FB47ECD0766FECF86DD42D12185F56CD52DB3F3B5CD9413CA3DCC62DF00F`;
+  `app-release.apk` `26,034,140` B SHA-256
+  `5631EE8F4A4843FDB821C4BB13DD4671597C36E3F37657F54B9F5D4BCDD642D9`
+  (`apksigner` v2 Verifies upload cert, `zipalign -c -P 16` OK, `jarsigner
+  -verify` exits 0). Signed release installed fresh on the Nord 5 launched
+  through the WebView gate without blocking and showed the dark Home alert
+  reliability button, Settings -> Recording card and sheet; Back closed the
+  sheet then Settings. Debug package was uninstalled, display override reset to
+  physical `1272x2800@560`, timeout restored to 1,800,000 ms,
+  `screen_sharing_protection` back to unset, and release accessibility/overlay
+  restored.

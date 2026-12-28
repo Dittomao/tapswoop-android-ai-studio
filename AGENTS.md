@@ -941,6 +941,9 @@ OEM reliability guidance / Oplus status-bar notice. Details and evidence are in
 - **New device verifiers:** `node dev/verify-keep-awake.mjs`,
   `node dev/verify-reliability-ui.mjs`, `node dev/verify-oplus-workaround.mjs`
   (see `docs/COMMANDS.md`). `dev/verification/` remains ignored.
-- **Phone state:** debug package overlay appop was temporarily granted for the
-  HUD test and restored to default at cleanup; screen timeout restored to
-  1,800,000 ms; `screen_sharing_protection` restored to unset/default on/off.
+- **Phone state (after cleanup):** debug package uninstalled; signed release
+  reinstalled fresh (onboarding 1/6) with accessibility service and overlay
+  appop restored; display override reset to physical 1272x2800@560; screen
+  timeout restored to 1,800,000 ms; `screen_sharing_protection` unset (default
+  on); `Movies/TapSwoop/20261228-171051-5eab28.mp4` test export removed; older
+  gallery files left untouched.
