@@ -27,6 +27,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.StatFs
 import android.os.SystemClock
 import android.provider.Settings
@@ -519,6 +520,16 @@ class ScreenCaptureService : Service() {
     private var cameraEnabled = false
 
     /**
+     * Fallback screen wake lock held for the take. The recording HUD's
+     * overlay window also sets FLAG_KEEP_SCREEN_ON (the primary mechanism),
+     * but that window does not exist when overlay permission is denied or
+     * the user hides the HUD. Keeping the screen awake matters on Android
+     * 15 QPR1+/16, where the system stops MediaProjection when the device
+     * locks. Bounded timeout, released in teardown/onDestroy.
+     */
+    private var screenWakeLock: PowerManager.WakeLock? = null
+
+    /**
      * Mode B snapshot for this take (see CameraPreviewWhileRecordingPolicy):
      * the live preview bubble stays burned into the screen track and no
      * separate `-webcam.mp4`/`-webcam.json` is written. Snapshotted at take
@@ -684,6 +695,7 @@ class ScreenCaptureService : Service() {
 
     override fun onDestroy() {
         instance = null
+        releaseScreenWakeLock()
         SileoOverlay.hideRecordingHud()
         CameraBubble.stop()
         if (recording) {
@@ -944,6 +956,7 @@ class ScreenCaptureService : Service() {
         paused = false
         stopping = false
         SileoOverlay.showRecordingHud(this)
+        acquireScreenWakeLock()
         showNotification()
         CaptureSession.onCaptureStarted(microphoneEnabled, systemAudioEnabled)
         AppAnalytics.recordCaptureStarted(
@@ -1709,8 +1722,36 @@ class ScreenCaptureService : Service() {
         stopSelf()
     }
 
+    /**
+     * Fallback for the HUD overlay's FLAG_KEEP_SCREEN_ON: holds the screen
+     * on through a take even when overlay permission is missing or the HUD is
+     * hidden, so Android 15 QPR1+/16 does not stop the projection at the
+     * normal screen timeout. Explicit power-button lock still wins.
+     */
+    @Suppress("DEPRECATION")
+    private fun acquireScreenWakeLock() {
+        val manager = getSystemService(PowerManager::class.java) ?: return
+        val lock = screenWakeLock ?: runCatching {
+            manager.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK,
+                "$packageName:recording",
+            ).apply { setReferenceCounted(false) }
+        }.getOrNull()?.also { screenWakeLock = it } ?: return
+        runCatching {
+            if (lock.isHeld) lock.release()
+            lock.acquire(SCREEN_WAKE_LOCK_TIMEOUT_MS)
+        }.onFailure { Log.w(TAG, "cannot acquire the recording screen wake lock", it) }
+    }
+
+    private fun releaseScreenWakeLock() {
+        runCatching {
+            screenWakeLock?.takeIf { it.isHeld }?.release()
+        }.onFailure { Log.w(TAG, "cannot release the recording screen wake lock", it) }
+    }
+
     /** Releases the projection and display; safe to call twice. */
     private fun teardown() = synchronized(captureLock) {
+        releaseScreenWakeLock()
         unregisterDisplayListener()
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
@@ -4011,6 +4052,9 @@ class ScreenCaptureService : Service() {
 
         private const val TARGET_FRAME_RATE = 60
         private const val MAX_CAPTURE_LONG_EDGE = 1920
+
+        /** Bounded ceiling for the fallback screen wake lock; plenty for a take. */
+        private const val SCREEN_WAKE_LOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L
         private const val STATIC_FRAME_REPEAT_US = 250_000L
         private const val KEYFRAME_REQUEST_INTERVAL_US = 2_000_000L
         private const val DEQUEUE_TIMEOUT_US = 10_000L

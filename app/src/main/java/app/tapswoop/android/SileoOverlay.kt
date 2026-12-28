@@ -645,6 +645,12 @@ object SileoOverlay {
             onOutside = {},
         ).apply {
             elevation = 0f
+            // Keep the screen awake for the take: Android 15 QPR1+ and
+            // Android 16 stop MediaProjection when the device locks, so a
+            // normal screen timeout would end an untouched recording early.
+            // The window flag below is the primary mechanism; this view
+            // property is belt-and-braces (it maps to the same flag).
+            keepScreenOn = true
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             addView(
                 timer,
@@ -786,7 +792,8 @@ object SileoOverlay {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
