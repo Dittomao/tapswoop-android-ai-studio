@@ -53,6 +53,148 @@ class SurfaceTranscoderPolicyTest {
     }
 
     @Test
+    fun exportLevelSelectionClampsBitrateInsteadOfRefusingBudgetEncoders() {
+        val level31Only = listOf(SurfaceTranscoderPolicy.AVC_LEVEL_31)
+        assertEquals(
+            SurfaceTranscoderPolicy.AVC_LEVEL_31,
+            SurfaceTranscoderPolicy.selectAvcLevelForExport(
+                SurfaceTranscoderPolicy.HIGH_PROFILE_BITRATE_FACTOR,
+                level31Only,
+                1280,
+                720,
+                30,
+                30_000_000,
+            ),
+        )
+        assertEquals(
+            17_500_000,
+            SurfaceTranscoderPolicy.clampBitrate(
+                30_000_000, 1_000_000, 40_000_000,
+                SurfaceTranscoderPolicy.AVC_LEVEL_31,
+                SurfaceTranscoderPolicy.HIGH_PROFILE_BITRATE_FACTOR,
+            ),
+        )
+        assertEquals(
+            14_000_000,
+            SurfaceTranscoderPolicy.clampBitrate(
+                30_000_000, 1_000_000, 40_000_000,
+                SurfaceTranscoderPolicy.AVC_LEVEL_31,
+                SurfaceTranscoderPolicy.STANDARD_PROFILE_BITRATE_FACTOR,
+            ),
+        )
+        // Encoder range also wins when it is tighter than the level ceiling.
+        assertEquals(
+            40_000_000,
+            SurfaceTranscoderPolicy.clampBitrate(
+                50_000_000, 1_000_000, 40_000_000,
+                SurfaceTranscoderPolicy.AVC_LEVEL_51,
+                SurfaceTranscoderPolicy.HIGH_PROFILE_BITRATE_FACTOR,
+            ),
+        )
+        // Never drops below the encoder's minimum.
+        assertEquals(
+            1_000_000,
+            SurfaceTranscoderPolicy.clampBitrate(
+                500_000, 1_000_000, 40_000_000,
+                SurfaceTranscoderPolicy.AVC_LEVEL_31,
+                SurfaceTranscoderPolicy.HIGH_PROFILE_BITRATE_FACTOR,
+            ),
+        )
+    }
+
+    @Test
+    fun exportLevelPrefersAnAdvertisedLevelThatFitsTheRequestedBitrate() {
+        val advertised = listOf(
+            SurfaceTranscoderPolicy.AVC_LEVEL_31,
+            SurfaceTranscoderPolicy.AVC_LEVEL_4,
+            SurfaceTranscoderPolicy.AVC_LEVEL_41,
+        )
+        // 720p30 / 30 Mbps fits High MaxBR first at 1080p60 level 4.1
+        // (level 3.1 High allows 17.5 Mbps, level 4 High allows 25 Mbps).
+        assertEquals(
+            SurfaceTranscoderPolicy.AVC_LEVEL_41,
+            SurfaceTranscoderPolicy.selectAvcLevelForExport(
+                SurfaceTranscoderPolicy.HIGH_PROFILE_BITRATE_FACTOR,
+                advertised,
+                1280,
+                720,
+                30,
+                30_000_000,
+            ),
+        )
+        // Main profile caps level 4 at 20 Mbps and 4.1 at 50 Mbps.
+        assertEquals(
+            SurfaceTranscoderPolicy.AVC_LEVEL_41,
+            SurfaceTranscoderPolicy.selectAvcLevelForExport(
+                SurfaceTranscoderPolicy.STANDARD_PROFILE_BITRATE_FACTOR,
+                advertised,
+                1280,
+                720,
+                30,
+                30_000_000,
+            ),
+        )
+        // A lower bitrate stays on the smaller level.
+        assertEquals(
+            SurfaceTranscoderPolicy.AVC_LEVEL_31,
+            SurfaceTranscoderPolicy.selectAvcLevelForExport(
+                SurfaceTranscoderPolicy.STANDARD_PROFILE_BITRATE_FACTOR,
+                advertised,
+                1280,
+                720,
+                30,
+                8_000_000,
+            ),
+        )
+        assertNull(
+            SurfaceTranscoderPolicy.selectAvcLevelForExport(
+                SurfaceTranscoderPolicy.HIGH_PROFILE_BITRATE_FACTOR,
+                listOf(SurfaceTranscoderPolicy.AVC_LEVEL_3),
+                1920,
+                1080,
+                60,
+                20_000_000,
+            ),
+        )
+    }
+
+    @Test
+    fun levelCapacityAndProfileCeilings() {
+        assertEquals(
+            12_500_000,
+            SurfaceTranscoderPolicy.levelMaxBitrate(
+                SurfaceTranscoderPolicy.AVC_LEVEL_3,
+                SurfaceTranscoderPolicy.HIGH_PROFILE_BITRATE_FACTOR,
+            ),
+        )
+        assertEquals(
+            10_000_000,
+            SurfaceTranscoderPolicy.levelMaxBitrate(
+                SurfaceTranscoderPolicy.AVC_LEVEL_3,
+                SurfaceTranscoderPolicy.STANDARD_PROFILE_BITRATE_FACTOR,
+            ),
+        )
+        assertNull(
+            SurfaceTranscoderPolicy.levelMaxBitrate(
+                0x7FFF,
+                SurfaceTranscoderPolicy.HIGH_PROFILE_BITRATE_FACTOR,
+            ),
+        )
+        assertTrue(
+            SurfaceTranscoderPolicy.levelCoversSizeAndRate(
+                SurfaceTranscoderPolicy.AVC_LEVEL_42, 870, 1920, 60,
+            ),
+        )
+        assertFalse(
+            SurfaceTranscoderPolicy.levelCoversSizeAndRate(
+                SurfaceTranscoderPolicy.AVC_LEVEL_31, 870, 1920, 60,
+            ),
+        )
+        assertEquals(30_000L, SurfaceTranscoderPolicy.stallTimeoutMs(hardware = true))
+        assertEquals(180_000L, SurfaceTranscoderPolicy.stallTimeoutMs(hardware = false))
+    }
+
+    @Test
     fun roundsKeyFrameIntervalToPositiveIntegerSeconds() {
         assertEquals(3, SurfaceTranscoderPolicy.iFrameIntervalSeconds(150, 60)) // 2.5s -> 3s
         assertEquals(3, SurfaceTranscoderPolicy.iFrameIntervalSeconds(180, 60)) // 3.0s -> 3s

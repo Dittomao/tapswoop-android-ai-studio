@@ -268,6 +268,75 @@ if (exporter.includes(v3DeferredAt)) {
 } else if (exporter.includes(at)) exporter = replaceOnce(exporter, at, v3DeferredAt);
 else exporter = replaceOnce(exporter, patchedAt, v3DeferredAt);
 
+// Android export compatibility: the native surface exporter ranks its own
+// MediaCodec encoders (hardware -> profile/mode/bitrate -> software), so a
+// WebCodecs probe must not veto requested settings when the host exists.
+// On the WebCodecs-only Android path, try lower frame rates (60 -> 30 -> 24)
+// and accept a capped size instead of failing; full requested size at a lower
+// rate wins, otherwise the largest picture (ties toward higher fps).
+editor = replaceOnce(
+	editor,
+	'const g=await async function(e){',
+	'const tsProbe=async function(e){',
+);
+editor = replaceOnce(
+	editor,
+	'}({width:f.width,height:f.height,frameRate:e,codec:dN,encodingMode:d,getBitrate:(n,a)=>Dy({width:n,height:a,frameRate:e,quality:t,encodingMode:d})});if(!g.encoderPath)throw new Error(Jt("notifications.encodingUnsupported","Video encoding not supported on this system. Tried codec {{codec}} at {{fps}} FPS up to {{width}}x{{height}}.",{codec:dN,fps:e,width:f.width,height:f.height}));',
+	'};const tsCall=tsRate=>tsProbe({width:f.width,height:f.height,frameRate:tsRate,codec:dN,encodingMode:d,getBitrate:(n,a)=>Dy({width:n,height:a,frameRate:tsRate,quality:t,encodingMode:d})});const tsUnsupported=()=>new Error(Jt("notifications.encodingUnsupported","Video encoding not supported on this system. Tried codec {{codec}} at {{fps}} FPS up to {{width}}x{{height}}.",{codec:dN,fps:e,width:f.width,height:f.height}));if(p){if("function"==typeof window.__tapswoopHost?.startSurfaceExport)return{...f,capped:!1,encoderPath:null,frameRate:e};const tsRates=e>30?[e,30,24]:e>24?[e,24]:[e],tsResults=[];for(const tsRate of tsRates){try{const tsP=await tsCall(tsRate);if(tsP.encoderPath){if(!tsP.capped)return{...tsP,frameRate:tsRate};tsResults.push({...tsP,frameRate:tsRate})}}catch{}}if(!tsResults.length)throw tsUnsupported();let tsBest=tsResults[0];for(const tsCand of tsResults){const tsA=tsCand.width*tsCand.height,tsB=tsBest.width*tsBest.height;(tsA>tsB||tsA===tsB&&tsCand.frameRate>tsBest.frameRate)&&(tsBest=tsCand)}return tsBest}const g=await tsCall(e);if(!g.encoderPath)throw tsUnsupported();',
+);
+// Use the effective (possibly downgraded) frame rate for bitrate, config,
+// diagnostics and saved metadata; notify when Android adjusted the settings.
+const tsRateConst = 'if(i())return{exit:!0};const{width:ee,height:te}=q,tsRate=q.frameRate??O,ne=$?fy({width:ee,height:te,frameRate:tsRate}):Dy({width:ee,height:te,frameRate:tsRate,quality:H,encodingMode:_});o.record("configured",{width:ee,height:te,frameRate:tsRate,';
+const tsRateLet = 'if(i())return{exit:!0};let{width:ee,height:te}=q,tsRate=q.frameRate??O,ne=$?fy({width:ee,height:te,frameRate:tsRate}):Dy({width:ee,height:te,frameRate:tsRate,quality:H,encodingMode:_});o.record("configured",{width:ee,height:te,frameRate:tsRate,';
+if (editor.includes(tsRateLet)) {
+	// Already synced (mutable width/height/frameRate/bitrate for device fallback).
+} else if (editor.includes(tsRateConst)) {
+	editor = replaceOnce(editor, tsRateConst, tsRateLet);
+} else {
+	editor = replaceOnce(
+		editor,
+		'if(i())return{exit:!0};const{width:ee,height:te}=q,ne=$?fy({width:ee,height:te,frameRate:O}):Dy({width:ee,height:te,frameRate:O,quality:H,encodingMode:_});o.record("configured",{width:ee,height:te,frameRate:O,',
+		tsRateLet,
+	);
+}
+editor = replaceOnce(
+	editor,
+	'const ae=b.defaultSourceAudioTrackSettings,re=Boolean("TapSwoop");let ie=-1/0;const oe={videoUrl:f,width:ee,height:te,frameRate:O,',
+	'const ae=b.defaultSourceAudioTrackSettings,re=Boolean("TapSwoop");re&&!$&&(q.capped||tsRate!==O)&&Ae.info(Jt("notifications.exportAdjusted","Exporting at {{width}}x{{height}}, {{fps}} fps (adjusted for this device).",{width:ee,height:te,fps:tsRate}));let ie=-1/0;const oe={videoUrl:f,width:ee,height:te,frameRate:tsRate,',
+);
+editor = replaceOnce(
+	editor,
+	'wr("export_started",{width:ee,height:te,frame_rate:O,encoding_mode:String(_||""),pipeline_model:String(Y||"")});',
+	'wr("export_started",{width:ee,height:te,frame_rate:tsRate,encoding_mode:String(_||""),pipeline_model:String(Y||"")});',
+);
+editor = replaceOnce(
+	editor,
+	'pipeline_model:String(le||""),recovery:String(ce?.route||""),width:ee,height:te,frame_rate:O,encoding_mode:String(_||""),duration_sec:Number(se?.metrics?.effectiveDurationSec)||0,elapsed_ms:de||0});',
+	'pipeline_model:String(le||""),recovery:String(ce?.route||""),width:ee,height:te,frame_rate:tsRate,encoding_mode:String(_||""),duration_sec:Number(se?.metrics?.effectiveDurationSec)||0,elapsed_ms:de||0});',
+);
+editor = replaceOnce(
+	editor,
+	'captionSidecar:s,exportMeta:{width:ee,height:te,frame_rate:O,encoding_mode:String(_||""),pipeline_model:String(le||""),elapsed_ms:de||0,',
+	'captionSidecar:s,exportMeta:{width:ee,height:te,frame_rate:tsRate,encoding_mode:String(_||""),pipeline_model:String(le||""),elapsed_ms:de||0,',
+);
+// A forceSoftwareEncoding recovery disables the Android surface exporter and
+// asks WebCodecs for a software H.264 encoder that most Android WebViews do
+// not ship. Skip that dead end when the surface host exists; the device
+// fallback retry below lowers frame rate/size/bitrate instead.
+editor = replaceOnce(
+	editor,
+	'if("encoder"===e.failureStage&&"webcodecs"===e.metrics?.encodeBackend){const n=e.metrics.diagnostics?.encoder;if("webcodecs"===n?.api?"prefer-hardware"===n.hardwareAcceleration:e.metrics.encoderName?.includes("/prefer-hardware/"))return{route:"software",initialError:e.error??t}}return null}',
+	'if("encoder"===e.failureStage&&"webcodecs"===e.metrics?.encodeBackend){const n=e.metrics.diagnostics?.encoder;if("webcodecs"===n?.api?"prefer-hardware"===n.hardwareAcceleration:e.metrics.encoderName?.includes("/prefer-hardware/"))return Boolean("TapSwoop")&&"function"==typeof globalThis.__tapswoopHost?.startSurfaceExport?null:{route:"software",initialError:e.error??t}}return null}',
+);
+// One Android-only downgraded retry (60 -> 30 fps, HD tier, Balanced) after an
+// encoder/init failure, so budget phones export at reduced settings instead of
+// failing. Effective dimensions/fps/bitrate feed later metadata and events.
+editor = replaceOnce(
+	editor,
+	'const{result:se,pipelineModel:le,recovery:ce}=await($?UN:KN)({pipelineModel:Y,config:{...oe,backendPreference:J},isCancelled:i,setActiveExporter:e=>{G.current=e},onAttemptResult:(e,t)=>{o.record("pipeline-attempt",{route:e,success:t.success}),o.result(t)},onRecovery:e=>{o.record("recovery-started",{route:e.route,initialError:e.initialError}),V(e=>e&&{...e,phase:"preparing"})},discardTempFile:e=>h({fileName:"export.mp4",tempFilePath:e})});',
+	'const tsNoRetry=/\\b(cancelled|canceled|AbortError|SecurityError|IndexSizeError|ENOENT|ENOSPC|EACCES)\\b|permission denied|not allowed|not found|failed to fetch|failed to load|invalid (?:input|dimension|crop|configuration)|tainted|redact|empty source frame|canvas is unavailable|failed to (?:get|create).*context|seek(?:ing)? (?:failed|timed out)|\\[VIDEO_/i,tsEncFail=/encoding not supported|video encoding|encoder|configure|not supported|stall|no progress|timed out/i,tsRetryable=r=>{if(r.success||!r.error||tsNoRetry.test(r.error)||"renderer"===r.failureStage)return!1;if("encoder"===r.failureStage)return!0;return(r.metrics?.frameCount??0)<=2&&tsEncFail.test(r.error)},tsDowngrade=(w,h,fps,mode)=>{const hd=Ki(w,h,"hd"),useHd=hd.width*hd.height<w*h,nw=useHd?hd.width:w,nh=useHd?hd.height:h,nf=fps>30?30:fps,nm="quality"===mode?"balanced":mode;return nw===w&&nh===h&&nf===fps&&nm===mode?null:{width:nw,height:nh,frameRate:nf,encodingMode:nm}},tsRun=cfg=>($?UN:KN)({pipelineModel:Y,config:{...cfg,backendPreference:J},isCancelled:i,setActiveExporter:e=>{G.current=e},onAttemptResult:(e,t)=>{o.record("pipeline-attempt",{route:e,success:t.success}),o.result(t)},onRecovery:e=>{o.record("recovery-started",{route:e.route,initialError:e.initialError}),V(e=>e&&{...e,phase:"preparing"})},discardTempFile:e=>h({fileName:"export.mp4",tempFilePath:e})});let{result:se,pipelineModel:le,recovery:ce}=await tsRun(oe);if(re&&!$&&!i()&&tsRetryable(se)){const tsD=tsDowngrade(ee,te,tsRate,_);if(tsD){const tsB=Dy({width:tsD.width,height:tsD.height,frameRate:tsD.frameRate,quality:H,encodingMode:tsD.encodingMode}),tsE=se.error??"Unknown export failure";o.record("android-downgrade",{width:tsD.width,height:tsD.height,frameRate:tsD.frameRate,encodingMode:tsD.encodingMode,bitrate:tsB,error:String(tsE).slice(0,300)}),Ae.info(Jt("notifications.exportAdjusted","Exporting at {{width}}x{{height}}, {{fps}} fps (adjusted for this device).",{width:tsD.width,height:tsD.height,fps:tsD.frameRate})),V(e=>e&&{...e,phase:"preparing"});const tsR=await tsRun({...oe,width:tsD.width,height:tsD.height,frameRate:tsD.frameRate,bitrate:tsB,encodingMode:tsD.encodingMode,preferredEncoderPath:null});se=tsR.result,le=tsR.pipelineModel,ce=tsR.recovery,ee=tsD.width,te=tsD.height,tsRate=tsD.frameRate,ne=tsB,se.success||(se={...se,error:`${tsE}\\n\\nRetry at ${tsD.width}x${tsD.height}, ${tsD.frameRate} fps failed:\\n${se.error??"Unknown export failure"}`})}}',
+);
+
 const compiled = buildSync({
 	entryPoints: [fileURLToPath(new URL("src/lib/exporter/androidSurfaceExport.ts", upstream))],
 	write: false, bundle: true, format: "esm", minify: true, target: "chrome130", metafile: true,

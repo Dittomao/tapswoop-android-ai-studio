@@ -77,42 +77,78 @@ internal object SurfaceTranscoder {
         }
         ensureNotCancelled(cancelled)
 
-        val encoderSpec = selectEncoderSpec(plan)
-        val estimatedBytes = plan.bitrate.toLong() * plan.frameCount / (8L * plan.fps)
-        val usableSpace = availableBytes(destination.parentFile ?: destination)
-        val canParallel = encoderSpec.maxConcurrentInstances >= 2 &&
-            usableSpace != null &&
-            usableSpace >= estimatedBytes * 2L + MIN_PARALLEL_FREE_HEADROOM_BYTES
-        // A webcam overlay needs a second hardware decoder instance, which
-        // can exceed device decoder caps alongside two parallel chunks:
-        // force the single-chunk path whenever the plan carries a webcam.
-        val chunks = SurfaceTranscoderPolicy.computeChunkRanges(
-            frameCount = plan.frameCount,
-            fps = plan.fps,
-            keyIntervalFrames = plan.keyInterval,
-            maxChunks = if (canParallel && plan.webcam == null) 2 else 1,
-            chunk0Share = chunk0Share,
-        )
-        if (chunks.size == 2) {
+        val encoderSpecs = selectEncoderSpecs(plan)
+        var lastError: Throwable? = null
+        for (encoderSpec in encoderSpecs) {
+            ensureNotCancelled(cancelled)
+            val estimatedBytes = encoderSpec.bitrate.toLong() * plan.frameCount / (8L * plan.fps)
+            val usableSpace = availableBytes(destination.parentFile ?: destination)
+            // Software and single-instance encoders stay single-chunk: two CPU
+            // encodes on a budget phone only add heat and spool overhead.
+            val canParallel = encoderSpec.hardware && encoderSpec.maxConcurrentInstances >= 2 &&
+                usableSpace != null &&
+                usableSpace >= estimatedBytes * 2L + MIN_PARALLEL_FREE_HEADROOM_BYTES
+            // A webcam overlay needs a second decoder instance, which can
+            // exceed device decoder caps alongside two parallel chunks: force
+            // the single-chunk path whenever the plan carries a webcam.
+            val chunks = SurfaceTranscoderPolicy.computeChunkRanges(
+                frameCount = plan.frameCount,
+                fps = plan.fps,
+                keyIntervalFrames = plan.keyInterval,
+                maxChunks = if (canParallel && plan.webcam == null) 2 else 1,
+                chunk0Share = chunk0Share,
+            )
+            val stallTimeoutMs = SurfaceTranscoderPolicy.stallTimeoutMs(encoderSpec.hardware)
             try {
-                return runParallelTwoChunk(
-                    source, destination, plan, encoderSpec, chunks, preparedAudio, cancelled, progress,
+                if (chunks.size == 2) {
+                    try {
+                        return runParallelTwoChunk(
+                            source, destination, plan, encoderSpec, chunks, preparedAudio,
+                            cancelled, progress, stallTimeoutMs,
+                        )
+                    } catch (error: CancellationException) {
+                        // Chunk 1 failures raise siblingFailed, which makes chunk 0 throw
+                        // CancellationException; only treat it as user cancel if cancelled() is true.
+                        if (cancelled()) throw error
+                        Log.w(TAG, "Parallel 2-chunk export aborted internally; retrying single chunk", error)
+                        if (destination.exists()) destination.delete()
+                        progress(0)
+                    } catch (error: Throwable) {
+                        if (cancelled()) throw CancellationException("Surface export cancelled")
+                        Log.w(TAG, "Parallel 2-chunk export unavailable; retrying single chunk", error)
+                        if (destination.exists()) destination.delete()
+                        progress(0)
+                    }
+                }
+                return runSingleChunk(
+                    source, destination, plan, encoderSpec, preparedAudio, webcamFile,
+                    cancelled, progress, stallTimeoutMs,
                 )
             } catch (error: CancellationException) {
-                // Chunk 1 failures raise siblingFailed, which makes chunk 0 throw
-                // CancellationException; only treat it as user cancel if cancelled() is true.
                 if (cancelled()) throw error
-                Log.w(TAG, "Parallel 2-chunk export aborted internally; retrying single chunk", error)
+                lastError = error
+                Log.w(
+                    TAG,
+                    "Encoder ${encoderSpec.name} (${encoderSpec.profileLabel()}/${encoderSpec.modeLabel()}) " +
+                        "failed; trying next candidate",
+                    error,
+                )
                 if (destination.exists()) destination.delete()
                 progress(0)
             } catch (error: Throwable) {
                 if (cancelled()) throw CancellationException("Surface export cancelled")
-                Log.w(TAG, "Parallel 2-chunk export unavailable; retrying single chunk", error)
+                lastError = error
+                Log.w(
+                    TAG,
+                    "Encoder ${encoderSpec.name} (${encoderSpec.profileLabel()}/${encoderSpec.modeLabel()}) " +
+                        "failed; trying next candidate",
+                    error,
+                )
                 if (destination.exists()) destination.delete()
                 progress(0)
             }
         }
-        return runSingleChunk(source, destination, plan, encoderSpec, preparedAudio, webcamFile, cancelled, progress)
+        throw UnsupportedOperationException("No H.264 encoder could complete the export", lastError)
     }
 
     /**
@@ -179,6 +215,7 @@ internal object SurfaceTranscoder {
         webcamFile: File?,
         cancelled: () -> Boolean,
         progress: (Int) -> Unit,
+        stallTimeoutMs: Long,
     ): String {
         val startedMs = SystemClock.elapsedRealtime()
         val originPtsUs = probeOriginPtsUs(source, plan)
@@ -243,6 +280,7 @@ internal object SurfaceTranscoder {
                 cancelled = cancelled,
                 webcamSource = webcamSource,
                 onFrame = { done -> progress(minOf(plan.frameCount - 1, done)) },
+                stallTimeoutMs = stallTimeoutMs,
             ).execute()
             createdWriter.finishAndJoin()
             if (destination.length() <= 0L) {
@@ -286,6 +324,7 @@ internal object SurfaceTranscoder {
         preparedAudio: File?,
         cancelled: () -> Boolean,
         progress: (Int) -> Unit,
+        stallTimeoutMs: Long,
     ): String {
         val startedMs = SystemClock.elapsedRealtime()
         val chunk0 = chunks[0]
@@ -343,6 +382,7 @@ internal object SurfaceTranscoder {
                         chunk1Frames.set(done)
                         reportCombined()
                     },
+                    stallTimeoutMs = stallTimeoutMs,
                 ).execute()
                 chunk1Format = createdSpool.encoderFormat
                     ?: throw IllegalStateException("Chunk 1 produced no encoder format")
@@ -412,6 +452,7 @@ internal object SurfaceTranscoder {
                     chunk0Frames.set(done)
                     reportCombined()
                 },
+                stallTimeoutMs = stallTimeoutMs,
             ).execute()
 
             // Wait for chunk 1 to finish encoding & close its spool before appending.
@@ -569,19 +610,65 @@ internal object SurfaceTranscoder {
 
     private data class EncoderSpec(
         val name: String,
+        val profile: Int,
         val level: Int,
+        val bitrate: Int,
+        val bitrateMode: Int,
         val maxSupportedRate: Double?,
         val maxConcurrentInstances: Int,
-    )
+        val hardware: Boolean,
+        /** 0 = exact portrait size/rate advertised; 1 = swapped advertised; 2 = not advertised. */
+        val sizeRateRank: Int,
+    ) {
+        fun profileLabel(): String = when (profile) {
+            MediaCodecInfo.CodecProfileLevel.AVCProfileHigh -> "high"
+            MediaCodecInfo.CodecProfileLevel.AVCProfileMain -> "main"
+            MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedBaseline -> "constrained-baseline"
+            MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline -> "baseline"
+            MediaCodecInfo.CodecProfileLevel.AVCProfileExtended -> "extended"
+            else -> "profile$profile"
+        }
 
-    private fun selectEncoderSpec(plan: SurfacePlan): EncoderSpec {
+        fun modeLabel(): String =
+            if (bitrateMode == MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR) "vbr" else "cbr"
+    }
+
+    private fun avcProfileRank(profile: Int): Int? = when (profile) {
+        MediaCodecInfo.CodecProfileLevel.AVCProfileHigh -> 0
+        MediaCodecInfo.CodecProfileLevel.AVCProfileMain -> 1
+        MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedBaseline -> 2
+        MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline -> 3
+        MediaCodecInfo.CodecProfileLevel.AVCProfileExtended -> 4
+        else -> null
+    }
+
+    private fun avcProfileBitrateFactor(profile: Int): Double =
+        if (profile == MediaCodecInfo.CodecProfileLevel.AVCProfileHigh) {
+            SurfaceTranscoderPolicy.HIGH_PROFILE_BITRATE_FACTOR
+        } else {
+            SurfaceTranscoderPolicy.STANDARD_PROFILE_BITRATE_FACTOR
+        }
+
+    private fun avcModeRank(mode: Int): Int =
+        if (mode == MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR) 0 else 1
+
+    /**
+     * Ranked encoder candidates for [plan]. Hardware first, then any advertised
+     * profile (High -> Main -> Baseline/ConstrainedBaseline -> Extended), VBR
+     * before CBR, and finally software encoders such as
+     * `c2.android.avc.encoder`. Bitrate is clamped to both the encoder range
+     * and the chosen level's profile-adjusted MaxBR. `configure()` remains the
+     * final arbiter; the caller walks this list until one succeeds, so a
+     * budget phone exports slowly in software instead of failing outright.
+     */
+    private fun selectEncoderSpecs(plan: SurfacePlan): List<EncoderSpec> {
         val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
-            info.isEncoder && info.isHardwareAccelerated &&
-                info.supportedTypes.any { it.equals(VIDEO_MIME, ignoreCase = true) }
+            info.isEncoder && info.supportedTypes.any { it.equals(VIDEO_MIME, ignoreCase = true) }
         }
         if (candidates.isEmpty()) {
-            throw UnsupportedOperationException("No hardware H.264 encoder available")
+            throw UnsupportedOperationException("No H.264 encoder available")
         }
+        val specs = ArrayList<EncoderSpec>()
         var lastError: Throwable? = null
         for (info in candidates) {
             val capabilities = try {
@@ -592,52 +679,96 @@ internal object SurfaceTranscoder {
             }
             val videoCapabilities = capabilities.videoCapabilities ?: continue
             val encoderCapabilities = capabilities.encoderCapabilities ?: continue
-            if (!encoderCapabilities.isBitrateModeSupported(
-                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
-                )
-            ) {
-                lastError = UnsupportedOperationException("${info.name} has no VBR mode")
-                continue
+            val exact = runCatching {
+                videoCapabilities.areSizeAndRateSupported(plan.width, plan.height, plan.fps.toDouble())
+            }.getOrDefault(false)
+            val swapped = !exact && runCatching {
+                videoCapabilities.areSizeAndRateSupported(plan.height, plan.width, plan.fps.toDouble())
+            }.getOrDefault(false)
+            val sizeRateRank = when {
+                exact -> 0
+                swapped -> 1
+                else -> 2
             }
-            if (plan.bitrate !in videoCapabilities.bitrateRange ||
-                !videoCapabilities.areSizeAndRateSupported(plan.width, plan.height, plan.fps.toDouble())
-            ) continue
-            val highLevels = capabilities.profileLevels
-                .filter { it.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileHigh }
-                .map { it.level }
-            val level = SurfaceTranscoderPolicy.selectAvcHighLevel(
-                highLevels,
-                plan.width,
-                plan.height,
-                plan.fps,
-                plan.bitrate,
-            )
-            if (level == null) {
-                lastError = UnsupportedOperationException(
-                    "${info.name} has no AVC High level covering ${plan.width}x${plan.height}@${plan.fps} ${plan.bitrate}bps",
-                )
-                continue
-            }
+            val levelsByProfile = capabilities.profileLevels
+                .groupBy({ it.profile }, { it.level })
+            val bitrateRange = videoCapabilities.bitrateRange
             val maxRate = runCatching {
                 videoCapabilities.getSupportedFrameRatesFor(plan.width, plan.height).upper
+            }.getOrNull() ?: runCatching {
+                videoCapabilities.getSupportedFrameRatesFor(plan.height, plan.width).upper
             }.getOrNull()
-            return EncoderSpec(
-                name = info.name,
-                level = level,
-                maxSupportedRate = maxRate,
-                maxConcurrentInstances = capabilities.maxSupportedInstances,
-            )
+            for (profile in levelsByProfile.keys
+                .filter { avcProfileRank(it) != null }
+                .sortedBy { avcProfileRank(it) ?: Int.MAX_VALUE }
+            ) {
+                val factor = avcProfileBitrateFactor(profile)
+                val level = SurfaceTranscoderPolicy.selectAvcLevelForExport(
+                    profileBitrateFactor = factor,
+                    advertisedLevels = levelsByProfile[profile].orEmpty(),
+                    width = plan.width,
+                    height = plan.height,
+                    fps = plan.fps,
+                    requestedBitrate = plan.bitrate,
+                )
+                if (level == null) {
+                    lastError = UnsupportedOperationException(
+                        "${info.name} profile $profile has no level covering ${plan.width}x${plan.height}@${plan.fps}",
+                    )
+                    continue
+                }
+                val bitrate = SurfaceTranscoderPolicy.clampBitrate(
+                    requestedBitrate = plan.bitrate,
+                    rangeMin = bitrateRange.lower,
+                    rangeMax = bitrateRange.upper,
+                    level = level,
+                    profileBitrateFactor = factor,
+                )
+                if (bitrate <= 0) continue
+                val modes = listOf(
+                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
+                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
+                ).filter { mode ->
+                    runCatching { encoderCapabilities.isBitrateModeSupported(mode) }.getOrDefault(false)
+                }
+                if (modes.isEmpty()) {
+                    lastError = UnsupportedOperationException("${info.name} has no VBR/CBR bitrate mode")
+                    continue
+                }
+                for (mode in modes) {
+                    specs += EncoderSpec(
+                        name = info.name,
+                        profile = profile,
+                        level = level,
+                        bitrate = bitrate,
+                        bitrateMode = mode,
+                        maxSupportedRate = maxRate,
+                        maxConcurrentInstances = capabilities.maxSupportedInstances.coerceAtLeast(1),
+                        hardware = info.isHardwareAccelerated,
+                        sizeRateRank = sizeRateRank,
+                    )
+                }
+            }
         }
-        throw UnsupportedOperationException(
-            "No compatible hardware H.264 High/VBR encoder",
-            lastError,
+        if (specs.isEmpty()) {
+            throw UnsupportedOperationException("No compatible H.264 encoder", lastError)
+        }
+        return specs.sortedWith(
+            compareBy<EncoderSpec>(
+                { !it.hardware },
+                { it.sizeRateRank },
+                { avcProfileRank(it.profile) ?: Int.MAX_VALUE },
+                { avcModeRank(it.bitrateMode) },
+                { -it.maxConcurrentInstances },
+                { it.name },
+            ),
         )
     }
 
     private fun createEncoder(spec: EncoderSpec, plan: SurfacePlan): HardwareEncoder {
         val iFrameSec = SurfaceTranscoderPolicy.iFrameIntervalSeconds(plan.keyInterval, plan.fps)
         val safeOpRate = SurfaceTranscoderPolicy.safeOperatingRate(plan.fps, spec.maxSupportedRate)
-        val supportsVendorLowLatency = spec.name.startsWith("c2.qti.") &&
+        val supportsVendorLowLatency = spec.hardware && spec.name.startsWith("c2.qti.") &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             runCatching {
                 val probe = MediaCodec.createByCodecName(spec.name)
@@ -650,7 +781,9 @@ internal object SurfaceTranscoder {
 
         // Try fastest quality-neutral QTI config first (verified 0.9996 SSIM /
         // 56.4 dB vs default on SM8635, ~1.9x single and ~3.2x 2-chunk speedup),
-        // then relax optional hints cleanly on drivers that reject them.
+        // then relax optional hints cleanly on drivers that reject them. The
+        // candidate list already carries profile/level/mode/bitrate, so a
+        // budget encoder gets its own advertised mode instead of High+VBR.
         data class Attempt(
             val lowLatency: Boolean,
             val opRate: Int?,
@@ -674,15 +807,15 @@ internal object SurfaceTranscoder {
             try {
                 val format = MediaFormat.createVideoFormat(VIDEO_MIME, plan.width, plan.height).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                    setInteger(MediaFormat.KEY_BIT_RATE, plan.bitrate)
+                    setInteger(MediaFormat.KEY_BIT_RATE, spec.bitrate)
                     // Editor renders full-range RGB with Rec.709 primaries.
                     setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
                     setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
                     setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
-                    setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+                    setInteger(MediaFormat.KEY_BITRATE_MODE, spec.bitrateMode)
                     setInteger(MediaFormat.KEY_FRAME_RATE, plan.fps)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameSec)
-                    setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
+                    setInteger(MediaFormat.KEY_PROFILE, spec.profile)
                     setInteger(MediaFormat.KEY_LEVEL, spec.level)
                     if (attempt.noFrameDrop) setInteger(KEY_ALLOW_FRAME_DROP, 0)
                     if (attempt.maxBFrames) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
@@ -712,17 +845,22 @@ internal object SurfaceTranscoder {
                 runCatching { surface?.release() }
             }
         }
-        throw UnsupportedOperationException("Could not configure ${spec.name}", lastError)
+        throw UnsupportedOperationException(
+            "Could not configure ${spec.name} (${spec.profileLabel()}/${spec.modeLabel()})",
+            lastError,
+        )
     }
 
     private fun createDecoder(inputFormat: MediaFormat, surface: Surface, sourceMime: String): MediaCodec {
         require(SurfaceTranscoderPolicy.isSupportedSdrMime(sourceMime)) { "Unsupported sourceMime $sourceMime" }
-        val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
-            !info.isEncoder && info.isHardwareAccelerated &&
-                info.supportedTypes.any { it.equals(sourceMime, ignoreCase = true) }
-        }
+        val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            .filter { info ->
+                !info.isEncoder &&
+                    info.supportedTypes.any { it.equals(sourceMime, ignoreCase = true) }
+            }
+            .sortedBy { if (it.isHardwareAccelerated) 0 else 1 }
         if (candidates.isEmpty()) {
-            throw UnsupportedOperationException("No hardware $sourceMime decoder available")
+            throw UnsupportedOperationException("No $sourceMime decoder available")
         }
         val maxRate = maxOf(60, 240)
         var lastError: Throwable? = null
@@ -749,7 +887,7 @@ internal object SurfaceTranscoder {
                 }
             }
         }
-        throw UnsupportedOperationException("No compatible hardware $sourceMime decoder", lastError)
+        throw UnsupportedOperationException("No compatible $sourceMime decoder", lastError)
     }
 }
 
@@ -833,6 +971,7 @@ private class ChunkPipeline(
     private val cancelled: () -> Boolean,
     private val webcamSource: WebcamFrameSource? = null,
     private val onFrame: (Int) -> Unit,
+    private val stallTimeoutMs: Long = STALL_TIMEOUT_MS,
 ) {
     // Allocated once at construction; ChunkPipeline already received the
     // cancelled lambda here, so per-frame sink calls reuse this ref instead
@@ -1252,9 +1391,9 @@ private class ChunkPipeline(
     }
 
     private fun checkStall() {
-        if (SystemClock.elapsedRealtime() - lastProgressMs > STALL_TIMEOUT_MS) {
+        if (SystemClock.elapsedRealtime() - lastProgressMs > stallTimeoutMs) {
             throw IllegalStateException(
-                "$label made no progress for ${STALL_TIMEOUT_MS / 1000} seconds",
+                "$label made no progress for ${stallTimeoutMs / 1000} seconds",
             )
         }
     }

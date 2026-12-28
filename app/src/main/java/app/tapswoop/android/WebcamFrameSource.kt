@@ -66,6 +66,7 @@ internal class WebcamFrameSource(
     private var decoderEnded = false
     private var lastDecodedUs = Long.MIN_VALUE
     private var lastProgressMs = SystemClock.elapsedRealtime()
+    private var stallTimeoutMs = STALL_TIMEOUT_MS
 
     /** PTS (absolute container us) of the frame currently in the texture. */
     private var currentPtsUs = Long.MIN_VALUE
@@ -283,8 +284,8 @@ internal class WebcamFrameSource(
     }
 
     private fun checkStall() {
-        if (SystemClock.elapsedRealtime() - lastProgressMs > STALL_TIMEOUT_MS) {
-            throw IllegalStateException("Webcam decoder made no progress for ${STALL_TIMEOUT_MS / 1000} seconds")
+        if (SystemClock.elapsedRealtime() - lastProgressMs > stallTimeoutMs) {
+            throw IllegalStateException("Webcam decoder made no progress for ${stallTimeoutMs / 1000} seconds")
         }
     }
 
@@ -318,12 +319,14 @@ internal class WebcamFrameSource(
     }
 
     private fun createDecoder(inputFormat: MediaFormat, surface: Surface, mime: String): MediaCodec {
-        val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
-            !info.isEncoder && info.isHardwareAccelerated &&
-                info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
-        }
+        val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            .filter { info ->
+                !info.isEncoder &&
+                    info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
+            }
+            .sortedBy { if (it.isHardwareAccelerated) 0 else 1 }
         if (candidates.isEmpty()) {
-            throw UnsupportedOperationException("No hardware $mime webcam decoder available")
+            throw UnsupportedOperationException("No $mime webcam decoder available")
         }
         var lastError: Throwable? = null
         for (info in candidates) {
@@ -345,6 +348,7 @@ internal class WebcamFrameSource(
                     created = codec
                     codec.configure(format, surface, null, 0)
                     codec.start()
+                    stallTimeoutMs = SurfaceTranscoderPolicy.stallTimeoutMs(info.isHardwareAccelerated)
                     return codec
                 } catch (error: Throwable) {
                     lastError = error
@@ -353,7 +357,7 @@ internal class WebcamFrameSource(
                 }
             }
         }
-        throw UnsupportedOperationException("No compatible hardware $mime webcam decoder", lastError)
+        throw UnsupportedOperationException("No compatible $mime webcam decoder", lastError)
     }
 
     /**

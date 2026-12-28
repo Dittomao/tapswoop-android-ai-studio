@@ -27,34 +27,61 @@ internal object SurfaceTranscoderPolicy {
      */
     const val DEFAULT_CHUNK0_SHARE = 0.50
 
+    const val HIGH_PROFILE_BITRATE_FACTOR = 1.25
+    const val STANDARD_PROFILE_BITRATE_FACTOR = 1.0
+
+    /** Hardware failures surface quickly; a CPU encoder may be slower than 30 s per frame. */
+    fun stallTimeoutMs(hardware: Boolean): Long = if (hardware) 30_000L else 180_000L
+
     private data class LevelLimit(
         val flag: Int,
         val maxFs: Int,
         val maxMbps: Long,
-        val maxHighBitrate: Int,
+        /** H.264 Annex A Table A-1 MaxBR for Baseline/Main/Extended 4:2:0 profiles. */
+        val baseMaxBitrate: Int,
     )
 
-    // H.264 Annex A Table A-1 limits with High Profile 1.25x bitrate factor.
-    private val HIGH_LEVELS = listOf(
-        LevelLimit(AVC_LEVEL_3, 1_620, 40_500L, 12_500_000),
-        LevelLimit(AVC_LEVEL_31, 3_600, 108_000L, 17_500_000),
-        LevelLimit(AVC_LEVEL_32, 5_120, 216_000L, 25_000_000),
-        LevelLimit(AVC_LEVEL_4, 8_192, 245_760L, 25_000_000),
-        LevelLimit(AVC_LEVEL_41, 8_192, 245_760L, 62_500_000),
-        LevelLimit(AVC_LEVEL_42, 8_704, 522_240L, 62_500_000),
-        LevelLimit(AVC_LEVEL_5, 22_080, 589_824L, 168_750_000),
-        LevelLimit(AVC_LEVEL_51, 36_864, 983_040L, 300_000_000),
-        LevelLimit(AVC_LEVEL_52, 36_864, 2_073_600L, 300_000_000),
-        LevelLimit(AVC_LEVEL_6, 139_264, 4_177_920L, 300_000_000),
-        LevelLimit(AVC_LEVEL_61, 139_264, 8_355_840L, 300_000_000),
-        LevelLimit(AVC_LEVEL_62, 139_264, 16_711_680L, 300_000_000),
+    // H.264 Annex A Table A-1 limits. High Profile allows 1.25x the base
+    // bitrate; Baseline/Main/Extended use the base value.
+    private val LEVELS = listOf(
+        LevelLimit(AVC_LEVEL_3, 1_620, 40_500L, 10_000_000),
+        LevelLimit(AVC_LEVEL_31, 3_600, 108_000L, 14_000_000),
+        LevelLimit(AVC_LEVEL_32, 5_120, 216_000L, 20_000_000),
+        LevelLimit(AVC_LEVEL_4, 8_192, 245_760L, 20_000_000),
+        LevelLimit(AVC_LEVEL_41, 8_192, 245_760L, 50_000_000),
+        LevelLimit(AVC_LEVEL_42, 8_704, 522_240L, 50_000_000),
+        LevelLimit(AVC_LEVEL_5, 22_080, 589_824L, 135_000_000),
+        LevelLimit(AVC_LEVEL_51, 36_864, 983_040L, 240_000_000),
+        LevelLimit(AVC_LEVEL_52, 36_864, 2_073_600L, 240_000_000),
+        LevelLimit(AVC_LEVEL_6, 139_264, 4_177_920L, 240_000_000),
+        LevelLimit(AVC_LEVEL_61, 139_264, 8_355_840L, 240_000_000),
+        LevelLimit(AVC_LEVEL_62, 139_264, 16_711_680L, 240_000_000),
     )
 
-    data class ChunkRange(val startFrame: Int, val endFrame: Int)
+    private fun coveringLevels(
+        advertisedLevels: Collection<Int>,
+        width: Int,
+        height: Int,
+        fps: Int,
+    ): List<LevelLimit> {
+        if (width <= 0 || height <= 0 || fps <= 0) return emptyList()
+        val mbW = (width + 15) / 16
+        val mbH = (height + 15) / 16
+        val mbFs = mbW * mbH
+        val mbps = mbFs.toLong() * fps.toLong()
+        val advertised = advertisedLevels.toSet()
+        return LEVELS.filter { limit -> limit.flag in advertised && mbFs <= limit.maxFs && mbps <= limit.maxMbps }
+    }
+
+    private fun levelMaxBitrate(limit: LevelLimit, profileBitrateFactor: Double): Int {
+        val scaled = (limit.baseMaxBitrate.toDouble() * profileBitrateFactor)
+        return if (!scaled.isFinite() || scaled >= Int.MAX_VALUE.toDouble()) Int.MAX_VALUE else scaled.toInt()
+    }
 
     /**
-     * Picks the lowest advertised AVC High level whose Annex A MaxFS, MaxMBPS,
-     * and High-profile MaxBR limits cover [width]x[height]@[fps] at [bitrate].
+     * Picks the lowest advertised AVC level covering [width]x[height]@[fps]
+     * whose profile-adjusted MaxBR also covers [bitrate]. Returns null when
+     * no advertised level covers the size/rate/bitrate combination.
      */
     fun selectAvcHighLevel(
         advertisedLevels: Collection<Int>,
@@ -63,19 +90,67 @@ internal object SurfaceTranscoderPolicy {
         fps: Int,
         bitrate: Int,
     ): Int? {
-        if (width <= 0 || height <= 0 || fps <= 0 || bitrate <= 0) return null
-        val mbW = (width + 15) / 16
-        val mbH = (height + 15) / 16
-        val mbFs = mbW * mbH
-        val mbps = mbFs.toLong() * fps.toLong()
-        val advertised = advertisedLevels.toSet()
-        return HIGH_LEVELS.firstOrNull { limit ->
-            limit.flag in advertised &&
-                mbFs <= limit.maxFs &&
-                mbps <= limit.maxMbps &&
-                bitrate <= limit.maxHighBitrate
-        }?.flag
+        if (bitrate <= 0) return null
+        return coveringLevels(advertisedLevels, width, height, fps)
+            .firstOrNull { bitrate <= levelMaxBitrate(it, HIGH_PROFILE_BITRATE_FACTOR) }
+            ?.flag
     }
+
+    /**
+     * Budget-encoder policy: pick the level that covers size/rate and, when
+     * possible, the requested bitrate; if no advertised level covers the
+     * bitrate, fall back to the lowest level covering size/rate so
+     * [clampBitrate] can lower the bitrate instead of refusing the encoder.
+     */
+    fun selectAvcLevelForExport(
+        profileBitrateFactor: Double,
+        advertisedLevels: Collection<Int>,
+        width: Int,
+        height: Int,
+        fps: Int,
+        requestedBitrate: Int,
+    ): Int? {
+        val covering = coveringLevels(advertisedLevels, width, height, fps)
+        if (covering.isEmpty()) return null
+        if (requestedBitrate > 0) {
+            covering.firstOrNull {
+                requestedBitrate <= levelMaxBitrate(it, profileBitrateFactor)
+            }?.let { return it.flag }
+        }
+        return covering.first().flag
+    }
+
+    /** Profile-adjusted MaxBR of [level], or null when the level is unknown. */
+    fun levelMaxBitrate(level: Int, profileBitrateFactor: Double): Int? =
+        LEVELS.firstOrNull { it.flag == level }?.let { levelMaxBitrate(it, profileBitrateFactor) }
+
+    /**
+     * Clamps a requested bitrate into both the encoder's advertised range and
+     * the selected level's profile-adjusted MaxBR. Never returns a value
+     * outside [rangeMin]..[rangeMax] (or above the level ceiling).
+     */
+    fun clampBitrate(
+        requestedBitrate: Int,
+        rangeMin: Int,
+        rangeMax: Int,
+        level: Int,
+        profileBitrateFactor: Double,
+    ): Int {
+        val levelMax = levelMaxBitrate(level, profileBitrateFactor) ?: Int.MAX_VALUE
+        val upper = minOf(rangeMax, levelMax).coerceAtLeast(1)
+        val lower = rangeMin.coerceIn(1, upper)
+        return requestedBitrate.coerceIn(lower, upper)
+    }
+
+    /** True when [size] fits the level's macroblock capacity at [fps]. */
+    fun levelCoversSizeAndRate(level: Int, width: Int, height: Int, fps: Int): Boolean {
+        val limit = LEVELS.firstOrNull { it.flag == level } ?: return false
+        if (width <= 0 || height <= 0 || fps <= 0) return false
+        val mbFs = ((width + 15) / 16) * ((height + 15) / 16)
+        return mbFs <= limit.maxFs && mbFs.toLong() * fps.toLong() <= limit.maxMbps
+    }
+
+    data class ChunkRange(val startFrame: Int, val endFrame: Int)
 
     /** Android KEY_I_FRAME_INTERVAL integer seconds matching the requested GOP. */
     fun iFrameIntervalSeconds(keyIntervalFrames: Int, fps: Int): Int {
