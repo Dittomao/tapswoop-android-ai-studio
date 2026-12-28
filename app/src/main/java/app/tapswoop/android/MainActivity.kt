@@ -35,7 +35,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.webkit.WebViewCompat
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.CompletableFuture
@@ -64,6 +66,24 @@ class MainActivity : ComponentActivity() {
     private lateinit var rendererBack: OnBackPressedCallback
     private var atHomeRoot = false
     private var webViewPaused = false
+
+    /** Set by [startRenderer] so the compatibility gate can only start it once. */
+    private var rendererStarted = false
+
+    /** Native update screen shown before any WebView exists (null once passed). */
+    private var preloadGate: WebViewUpdateScreenController? = null
+
+    /** Native update overlay shown over a loaded renderer when the JS probe fails. */
+    private var postLoadGate: WebViewUpdateScreenController? = null
+
+    /** Debug-only QA override (`block`, `continue`, `probe`); null in release. */
+    private var debugForcedGate: String? = null
+    private var debugForcePostLoadGate = false
+
+    /** The post-load capability probe runs once per activity unless rechecked. */
+    private var webViewProbePassed = false
+    private var webViewProbeInFlight = false
+    private var webViewProbeAttempts = 0
 
     // On an unobstructed Home screen the system must own the entire gesture
     // (including the preview of the launcher or the previous activity).
@@ -348,6 +368,35 @@ class MainActivity : ComponentActivity() {
             WebView.setWebContentsDebuggingEnabled(true)
         }
 
+        if (BuildConfig.DEBUG) {
+            debugForcedGate = intent?.getStringExtra(EXTRA_DEBUG_FORCE_WEBVIEW_GATE)
+                ?.trim()
+                ?.lowercase(java.util.Locale.ROOT)
+            debugForcePostLoadGate = debugForcedGate == "probe"
+        }
+        val initialVerdict = when (debugForcedGate) {
+            "block" -> WebViewCompatibilityPolicy.Verdict.BLOCK
+            "continue" -> WebViewCompatibilityPolicy.Verdict.BLOCK_WITH_CONTINUE
+            "probe" -> WebViewCompatibilityPolicy.Verdict.COMPATIBLE
+            else -> currentWebViewProviderVerdict()
+        }
+        if (initialVerdict != WebViewCompatibilityPolicy.Verdict.COMPATIBLE) {
+            showPreloadWebViewGate(initialVerdict)
+            return
+        }
+        startRenderer()
+    }
+
+    /**
+     * Creates the WebView and starts the renderer. Split out of [onCreate] so
+     * the pre-load WebView compatibility gate can hold startup on a native
+     * update screen and enter the renderer later (Continue anyway or after
+     * the user updates WebView and returns).
+     */
+    private fun startRenderer() {
+        if (rendererStarted || isFinishing || isDestroyed) return
+        rendererStarted = true
+
         webView = WebView(this).apply {
             settings.configureForApp()
             webChromeClient = consoleClient()
@@ -426,7 +475,7 @@ class MainActivity : ComponentActivity() {
 
             override fun handleOnBackStarted(backEvent: BackEventCompat) {
                 if (isFinishing || isDestroyed) return
-                previewing = !SileoOverlay.isShowing()
+                previewing = !SileoOverlay.isShowing() && postLoadGate == null
                 if (previewing) {
                     val direction = if (backEvent.swipeEdge == BackEventCompat.EDGE_RIGHT) -1 else 1
                     webView.evaluateJavascript("window.__tapswoopBackPreview?.start($direction)", null)
@@ -454,6 +503,11 @@ class MainActivity : ComponentActivity() {
 
             override fun handleOnBackPressed() {
                 if (isFinishing || isDestroyed) return
+                if (postLoadGate != null) {
+                    endPreview()
+                    finish()
+                    return
+                }
                 if (SileoOverlay.handleBack()) {
                     handleOnBackCancelled()
                     return
@@ -559,6 +613,7 @@ class MainActivity : ComponentActivity() {
         pendingPermissions.first?.complete(false)
         pendingPermissions.second?.complete(false)
         // An uncancelled callback leaves the page's input permanently busy.
+        webViewProbeInFlight = false
         runCatching { fileChooserCallback?.onReceiveValue(null) }
         fileChooserCallback = null
         mailResultCallback?.invoke(RESULT_CANCELED)
@@ -624,6 +679,7 @@ class MainActivity : ComponentActivity() {
         // window on some builds and leaves our state pointing at it on others.
         SileoOverlay.hideIfPermissionMissing(this)
         notifyInAppReviewForegroundChanged()
+        maybeRecheckWebViewGateOnResume()
     }
 
     override fun onPause() {
@@ -731,8 +787,8 @@ class MainActivity : ComponentActivity() {
                 Configuration.UI_MODE_NIGHT_YES
         }
         val ground = getColor(if (light) R.color.cut_room_light_ground else R.color.cut_room_dark_ground)
-        root.setBackgroundColor(ground)
-        webView.setBackgroundColor(ground)
+        if (::root.isInitialized) root.setBackgroundColor(ground)
+        if (::webView.isInitialized) webView.setBackgroundColor(ground)
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
@@ -1053,6 +1109,212 @@ class MainActivity : ComponentActivity() {
     }
 
     // ------------------------------------------------------------------ //
+    // WebView compatibility gate
+    // ------------------------------------------------------------------ //
+
+    private fun currentWebViewProviderInfo(): Pair<String?, String?> {
+        val info = runCatching { WebViewCompat.getCurrentWebViewPackage(this) }.getOrNull()
+            ?: runCatching { WebView.getCurrentWebViewPackage() }.getOrNull()
+        return info?.packageName to info?.versionName
+    }
+
+    private fun currentWebViewProviderVerdict(): WebViewCompatibilityPolicy.Verdict {
+        val (providerPackage, versionName) = currentWebViewProviderInfo()
+        return WebViewCompatibilityPolicy.evaluateProvider(providerPackage, versionName)
+    }
+
+    private fun gateInfoFor(verdict: WebViewCompatibilityPolicy.Verdict, postLoadProbe: Boolean): WebViewGateInfo {
+        val (providerPackage, versionName) = currentWebViewProviderInfo()
+        if (!BuildConfig.DEBUG && debugForcedGate == null) {
+            return WebViewGateInfo(verdict, providerPackage, versionName, postLoadProbe)
+        }
+        return when (debugForcedGate) {
+            "block" -> WebViewGateInfo(
+                verdict,
+                providerPackage ?: "com.google.android.webview",
+                "91.0.4472.114",
+                postLoadProbe,
+            )
+            "continue" -> WebViewGateInfo(
+                verdict,
+                providerPackage ?: "com.google.android.webview",
+                "108.0.0.0",
+                postLoadProbe,
+            )
+            else -> WebViewGateInfo(verdict, providerPackage, versionName, postLoadProbe)
+        }
+    }
+
+    private fun showPreloadWebViewGate(verdict: WebViewCompatibilityPolicy.Verdict) {
+        if (isFinishing || isDestroyed || preloadGate != null) return
+        val info = gateInfoFor(verdict, postLoadProbe = false)
+        val controller = WebViewUpdateScreen.build(
+            activity = this,
+            info = info,
+            onUpdate = { WebViewUpdateScreen.openPlayStore(this, info.providerPackage) },
+            onRecheck = {
+                if (debugForcedGate == null &&
+                    currentWebViewProviderVerdict() == WebViewCompatibilityPolicy.Verdict.COMPATIBLE
+                ) {
+                    startRendererFromWebViewGate()
+                } else {
+                    preloadGate?.showMessage(
+                        "Still not updated. Update Android System WebView in Google Play, then try again.",
+                    )
+                }
+            },
+            onContinue = if (verdict == WebViewCompatibilityPolicy.Verdict.BLOCK_WITH_CONTINUE) {
+                { startRendererFromWebViewGate() }
+            } else {
+                null
+            },
+        )
+        preloadGate = controller
+        setContentView(controller.view)
+        applyWindowChrome()
+    }
+
+    private fun startRendererFromWebViewGate() {
+        preloadGate = null
+        startRenderer()
+    }
+
+    private fun maybeRecheckWebViewGateOnResume() {
+        if (isFinishing || isDestroyed) return
+        if (preloadGate != null) {
+            if (debugForcedGate == null &&
+                currentWebViewProviderVerdict() == WebViewCompatibilityPolicy.Verdict.COMPATIBLE
+            ) {
+                startRendererFromWebViewGate()
+            }
+            return
+        }
+        if (postLoadGate != null && !webViewProbeInFlight) {
+            startWebViewCapabilityProbe()
+        }
+    }
+
+    private fun maybeRunWebViewCapabilityProbe() {
+        if (isFinishing || isDestroyed || !::webView.isInitialized) return
+        if (debugForcePostLoadGate) {
+            if (!webViewProbePassed && postLoadGate == null) {
+                showPostLoadWebViewGate(postLoadProbe = true)
+            }
+            return
+        }
+        if (!webViewProbePassed && postLoadGate == null && !webViewProbeInFlight) {
+            startWebViewCapabilityProbe()
+        }
+    }
+
+    private fun startWebViewCapabilityProbe() {
+        if (isFinishing || isDestroyed || !::webView.isInitialized) return
+        if (webViewProbeInFlight) return
+        webViewProbeInFlight = true
+        webViewProbeAttempts = 0
+        webView.evaluateJavascript(
+            "window.__tapswoopWebViewProbe = null; $WEBVIEW_PROBE_SCRIPT",
+            null,
+        )
+        mainHandler.postDelayed({ pollWebViewCapabilityProbe() }, 120)
+    }
+
+    private fun pollWebViewCapabilityProbe() {
+        if (!webViewProbeInFlight) return
+        if (isFinishing || isDestroyed || !::webView.isInitialized) {
+            webViewProbeInFlight = false
+            return
+        }
+        webViewProbeAttempts++
+        webView.evaluateJavascript("window.__tapswoopWebViewProbe ?? null") { raw ->
+            if (!webViewProbeInFlight) return@evaluateJavascript
+            if (isFinishing || isDestroyed) {
+                webViewProbeInFlight = false
+                return@evaluateJavascript
+            }
+            val probe = parseWebViewCapabilityProbe(raw)
+            when {
+                probe != null -> {
+                    webViewProbeInFlight = false
+                    handleWebViewCapabilityProbe(probe)
+                }
+                webViewProbeAttempts >= 28 -> {
+                    webViewProbeInFlight = false
+                    Log.w(TAG, "WebView capability probe timed out; continuing without gate")
+                    webViewProbePassed = true
+                    dismissPostLoadWebViewGate()
+                }
+                else -> mainHandler.postDelayed({ pollWebViewCapabilityProbe() }, 160)
+            }
+        }
+    }
+
+    private fun parseWebViewCapabilityProbe(raw: String?): WebViewCompatibilityPolicy.CapabilityProbe? {
+        if (raw.isNullOrBlank()) return null
+        val decoded = runCatching { JSONTokener(raw).nextValue() }.getOrNull() ?: return null
+        val json = when (decoded) {
+            is String -> runCatching { JSONObject(decoded) }.getOrNull()
+            is JSONObject -> decoded
+            else -> null
+        } ?: return null
+        return WebViewCompatibilityPolicy.CapabilityProbe(
+            videoEncoder = json.optBoolean("videoEncoder", false),
+            audioEncoder = json.optBoolean("audioEncoder", false),
+            webgl2 = json.optBoolean("webgl2", false),
+            cssColorMix = json.optBoolean("cssColorMix", false),
+            h264 = json.optBoolean("h264", false),
+            aac = json.optBoolean("aac", false),
+        )
+    }
+
+    private fun handleWebViewCapabilityProbe(probe: WebViewCompatibilityPolicy.CapabilityProbe) {
+        val verdict = WebViewCompatibilityPolicy.evaluateProbe(probe)
+        if (verdict == WebViewCompatibilityPolicy.Verdict.COMPATIBLE) {
+            webViewProbePassed = true
+            dismissPostLoadWebViewGate()
+            return
+        }
+        if (postLoadGate != null) {
+            postLoadGate?.showMessage(
+                "Still missing required WebView features. Check for an update in Google Play, then try again.",
+            )
+            return
+        }
+        if (!webViewProbePassed) {
+            showPostLoadWebViewGate(postLoadProbe = true)
+        }
+    }
+
+    private fun showPostLoadWebViewGate(postLoadProbe: Boolean) {
+        if (isFinishing || isDestroyed || postLoadGate != null || !::root.isInitialized) return
+        val info = gateInfoFor(WebViewCompatibilityPolicy.Verdict.BLOCK_WITH_CONTINUE, postLoadProbe)
+        val controller = WebViewUpdateScreen.build(
+            activity = this,
+            info = info,
+            onUpdate = { WebViewUpdateScreen.openPlayStore(this, info.providerPackage) },
+            onRecheck = { startWebViewCapabilityProbe() },
+            onContinue = {
+                webViewProbePassed = true
+                dismissPostLoadWebViewGate()
+            },
+        )
+        postLoadGate = controller
+        root.addView(
+            controller.view,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+    }
+
+    private fun dismissPostLoadWebViewGate() {
+        val gate = postLoadGate ?: return
+        postLoadGate = null
+        (gate.view.parent as? ViewGroup)?.removeView(gate.view)
+    }
+
+    // ------------------------------------------------------------------ //
     // WebView configuration
     // ------------------------------------------------------------------ //
 
@@ -1129,6 +1391,7 @@ class MainActivity : ComponentActivity() {
             view.evaluateJavascript(BOOT_PROBE) { result ->
                 Log.i(TAG, "boot probe: $result")
             }
+            maybeRunWebViewCapabilityProbe()
         }
 
         override fun shouldOverrideUrlLoading(
@@ -1226,6 +1489,62 @@ class MainActivity : ComponentActivity() {
 
         /** If an outgoing handoff shows no pause/focus loss in this window, treat it as stale. */
         private const val OUTGOING_HANDOFF_STALE_MS = 2000L
+
+        /** Debug-only QA hook to exercise the WebView update gate. */
+        private const val EXTRA_DEBUG_FORCE_WEBVIEW_GATE = "tapswoop.forceWebViewGate"
+
+        /**
+         * Runs inside the loaded renderer page (a loopback secure context) and
+         * stores a JSON capability summary in `window.__tapswoopWebViewProbe`.
+         * Async checks use a landscape 640x360 config because Chromium checks
+         * Android encoders against a landscape-first max box; only support for
+         * some H.264 path and AAC-LC is needed for this gate.
+         */
+        private val WEBVIEW_PROBE_SCRIPT = """
+            (async function() {
+              var o = {
+                videoEncoder: typeof VideoEncoder === 'function',
+                audioEncoder: typeof AudioEncoder === 'function',
+                webgl2: false,
+                cssColorMix: false,
+                h264: false,
+                aac: false
+              };
+              try {
+                o.cssColorMix = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' &&
+                  CSS.supports('color', 'color-mix(in srgb, red, blue)');
+              } catch (e) {}
+              try {
+                var canvas = document.createElement('canvas');
+                var gl = canvas.getContext('webgl2');
+                o.webgl2 = !!gl;
+                if (gl) {
+                  var lose = gl.getExtension('WEBGL_lose_context');
+                  if (lose) lose.loseContext();
+                }
+              } catch (e) {}
+              if (o.videoEncoder && typeof VideoEncoder.isConfigSupported === 'function') {
+                var codecs = ['avc1.42001f', 'avc1.4d401f', 'avc1.640033'];
+                for (var i = 0; i < codecs.length; i++) {
+                  try {
+                    var support = await VideoEncoder.isConfigSupported({
+                      codec: codecs[i], width: 640, height: 360, bitrate: 4000000, framerate: 30
+                    });
+                    if (support && support.supported) { o.h264 = true; break; }
+                  } catch (e) {}
+                }
+              }
+              if (o.audioEncoder && typeof AudioEncoder.isConfigSupported === 'function') {
+                try {
+                  var audio = await AudioEncoder.isConfigSupported({
+                    codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000
+                  });
+                  o.aac = !!(audio && audio.supported);
+                } catch (e) {}
+              }
+              window.__tapswoopWebViewProbe = JSON.stringify(o);
+            })();
+        """.trimIndent()
 
         /** The renderer's two surfaces; Electron hosts each in its own window. */
         private const val SURFACE_EDITOR = "editor"

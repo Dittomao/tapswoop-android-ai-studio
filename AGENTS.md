@@ -67,7 +67,9 @@ every hunk.
 
 Toolchain: Android Studio's bundled JDK, Android SDK platform 36,
 Node.js 20+ (the workspace used Node 24), and the
-`Medium_Phone_API_37.0` AVD. Export needs Android System WebView 130+.
+`Medium_Phone_API_37.0` AVD. The editor needs a modern Android System WebView
+(Chromium 94+ for WebCodecs, 111+ recommended for Cut Room CSS); a native
+startup gate handles old/missing WebViews.
 `local.properties` at the repo root is ignored; `scripts/build-android.ps1`
 writes it from `ANDROID_HOME` (or `%LOCALAPPDATA%\Android\Sdk`) when missing,
 and plain `.\gradlew.bat :app:assembleDebug` works without it via

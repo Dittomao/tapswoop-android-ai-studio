@@ -795,9 +795,12 @@ and export run on it. What changed since the plan was written:
   audio side of the pipeline works even though the emulator's microphone is
   silent.
 - **WebCodecs needs a current Android System WebView.** The emulator runs
-  WebView 145. `VideoEncoder`/`VideoDecoder` only became default-on in WebView
-  ~130, so `minSdk 29` with an old WebView will fail export. Feature-detect and
-  direct the user to update System WebView; do not treat API level as the gate.
+  WebView 145. WebCodecs shipped in Chromium 94 (the earlier "~130" note
+  conflated HEVC encoding support from M130); the Cut Room CSS additionally
+  needs `color-mix()` from Chromium 111. `minSdk 29` with an old WebView can
+  still fail the editor/export; the startup compatibility gate now checks the
+  provider version and probes real feature support, showing an update screen
+  rather than treating API level as the gate.
 - **H.264 hardware encoding was absent on the emulator.** `isConfigSupported`
   rejected every H.264 1080p configuration there, yet a software encode
   succeeded and took roughly 5.5x realtime. Do not infer device throughput from

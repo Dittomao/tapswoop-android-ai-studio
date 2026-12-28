@@ -311,7 +311,11 @@ See `patches/README.md` for regenerating the patch.
 
 ## Notes
 
-- Export requires Android System WebView 130+ (`VideoEncoder` is on by default).
+- A modern Android System WebView is required: WebCodecs shipped in Chromium 94
+  and the Cut Room CSS needs `color-mix()` (Chromium 111+ recommended). A native
+  startup gate blocks known providers below 94, lets 94–110 continue anyway,
+  and probes unknown vendor builds; debug QA can force it with
+  `--es tapswoop.forceWebViewGate block|continue|probe`.
 - Enable the accessibility service for tap telemetry; without it the recording
   has no zoom regions.
 - On Android 14+ the app requests the default display directly

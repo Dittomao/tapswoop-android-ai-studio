@@ -72,39 +72,6 @@ object TapFocusDisclosure {
     @Volatile
     private var showingDialog: Dialog? = null
 
-    private data class Palette(
-        val sheet: Int,
-        val inset: Int,
-        val rule: Int,
-        val ink: Int,
-        val muted: Int,
-        val accent: Int,
-        val primary: Int,
-        val primaryInk: Int,
-    )
-
-    private val darkPalette = Palette(
-        sheet = 0xFF222F34.toInt(),
-        inset = 0xFF2B3B41.toInt(),
-        rule = 0xFF40545B.toInt(),
-        ink = 0xFFEBF3F4.toInt(),
-        muted = 0xFFB2C7CC.toInt(),
-        accent = 0xFF9AD4DD.toInt(),
-        primary = 0xFFB2DCE1.toInt(),
-        primaryInk = 0xFF112C32.toInt(),
-    )
-
-    private val lightPalette = Palette(
-        sheet = 0xFFFFFFFF.toInt(),
-        inset = 0xFFF0F5F5.toInt(),
-        rule = 0xFFD5E0E2.toInt(),
-        ink = 0xFF152429.toInt(),
-        muted = 0xFF4B6269.toInt(),
-        accent = 0xFF165D6B.toInt(),
-        primary = 0xFF163940.toInt(),
-        primaryInk = 0xFFFFFFFF.toInt(),
-    )
-
     /**
      * Shows the disclosure on [activity]. Returns `true` when the dialog was
      * presented (or is already on screen); `false` when the activity cannot
@@ -140,11 +107,7 @@ object TapFocusDisclosure {
         }
     }
 
-    private fun paletteFor(activity: Activity): Palette {
-        val night = (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-        return if (night) darkPalette else lightPalette
-    }
+    private fun paletteFor(activity: Activity): CutRoomPalette = cutRoomPalette(activity)
 
     private fun showDialog(activity: Activity): Boolean {
         val palette = paletteFor(activity)
@@ -170,7 +133,7 @@ object TapFocusDisclosure {
         }.getOrDefault(false)
     }
 
-    private fun buildDialog(activity: Activity, palette: Palette): Dialog {
+    private fun buildDialog(activity: Activity, palette: CutRoomPalette): Dialog {
         val dialog = Dialog(activity)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.setContentView(buildContent(activity, palette, dialog))
@@ -185,7 +148,7 @@ object TapFocusDisclosure {
         return dialog
     }
 
-    private fun buildContent(activity: Activity, palette: Palette, dialog: Dialog): View {
+    private fun buildContent(activity: Activity, palette: CutRoomPalette, dialog: Dialog): View {
         val density = activity.resources.displayMetrics.density
         fun dp(value: Int): Int = (value * density).toInt()
 
@@ -331,7 +294,7 @@ object TapFocusDisclosure {
      * explicit palette colours (never theme attributes) so every paragraph is
      * legible against the card in both light and dark themes.
      */
-    private fun disclosureBody(palette: Palette): SpannedString {
+    private fun disclosureBody(palette: CutRoomPalette): SpannedString {
         val text = SpannableStringBuilder()
         text.append(
             "TapSwoop uses Android's Accessibility service to notice where you " +

@@ -42,10 +42,20 @@ this secure loopback origin for WebCodecs, and media playback needs HTTP Range.
 `bridge/android.js` defines the native transport before `bridge/bridge.js`
 constructs `window.electronAPI`.
 
-Export needs **Android System WebView 130 or newer** (`VideoEncoder` became
-default-on there). `minSdk 29` is not enough on a device whose WebView was never
-updated; feature-detect and send the user to the Play Store rather than
-treating the API level as the gate.
+The editor needs a modern **Android System WebView**. WebCodecs
+(`VideoEncoder`/`AudioEncoder`) shipped in Chromium 94 (including Android
+WebView); the Cut Room CSS also relies on `color-mix()` (Chromium 111) and
+`:has()` (105), while budget-device codec support still varies by GPU/encoder.
+`minSdk 29` is not enough on a device whose WebView was never updated.
+`WebViewCompatibilityPolicy` + `WebViewUpdateScreen` gate startup before the
+WebView is created: known Chromium providers (Google WebView channels, Chrome,
+AOSP) below 94 are blocked, 94–110 can continue anyway, and unknown vendor
+providers fail open to a post-load JS probe (VideoEncoder/AudioEncoder,
+WebGL2, `color-mix`, basic H.264 + AAC-LC `isConfigSupported`). The gate is a
+native Cut Room-themed screen (Update in Google Play / Check again / Continue
+anyway; re-checked on resume) so it renders even when WebView itself is broken.
+Debug builds can exercise it with
+`am start ... --es tapswoop.forceWebViewGate block|continue|probe`.
 
 ## Implemented
 
