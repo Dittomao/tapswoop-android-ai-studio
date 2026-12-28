@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -354,6 +355,7 @@ class MainActivity : ComponentActivity() {
             intent.action = null
         }
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        applyOrientationPolicy()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode =
@@ -397,18 +399,36 @@ class MainActivity : ComponentActivity() {
         if (rendererStarted || isFinishing || isDestroyed) return
         rendererStarted = true
 
-        webView = WebView(this).apply {
-            settings.configureForApp()
-            webChromeClient = consoleClient()
-            webViewClient = navigationClient()
-            // Keep the renderer IMPORTANT while visible, but waive that pin when
-            // backgrounded so an 8 GB device does not thrash zRAM holding an
-            // idle editor WebView above foreground apps. Overlay takes finalize
-            // natively; fallback HUD takes wake the WebView on stop if alive,
-            // and fall back natively if the OS reclaimed it. An active export
-            // un-waives the pin via exportActiveListener below.
-            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+        var createdWebView: WebView? = null
+        try {
+            createdWebView = WebView(this)
+            createdWebView.apply {
+                settings.configureForApp()
+                webChromeClient = consoleClient()
+                webViewClient = navigationClient()
+                // Keep the renderer IMPORTANT while visible, but waive that pin when
+                // backgrounded so an 8 GB device does not thrash zRAM holding an
+                // idle editor WebView above foreground apps. Overlay takes finalize
+                // natively; fallback HUD takes wake the WebView on stop if alive,
+                // and fall back natively if the OS reclaimed it. An active export
+                // un-waives the pin via exportActiveListener below.
+                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+            }
+        } catch (error: Throwable) {
+            // Some devices report a provider package but cannot load it
+            // (disabled/corrupt WebView, vendor ROM missing its WebView native
+            // library, or a broken provider update). Surface the native update
+            // screen instead of crashing on WebView construction.
+            Log.e(TAG, "WebView initialization failed", error)
+            runCatching { createdWebView?.destroy() }
+            rendererStarted = false
+            showPreloadWebViewGate(
+                WebViewCompatibilityPolicy.Verdict.BLOCK,
+                initFailed = true,
+            )
+            return
         }
+        webView = createdWebView
 
         // True edge-to-edge: WebView fills 100% of the physical display so the
         // web surface, light/dark themes, dimmed sheets, and full-screen Liquid
@@ -637,13 +657,33 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        applyOrientationPolicy(newConfig)
         applyWindowChrome()
-        // Re-clamp the floating overlays against the new display bounds and
-        // safe insets. Their own application-context callbacks cover the
-        // common case (this activity is portrait-locked, so a device
-        // rotation mid-take never reaches here); this call is idempotent.
+        // Re-clamp the floating overlays and inline recorder setup against
+        // the new display bounds and safe insets. Phones stay portrait-locked,
+        // but tablets, foldables and split-screen windows rotate or resize
+        // mid-take; these calls are idempotent.
         CameraBubble.refreshForDisplayChange()
         SileoOverlay.refreshForDisplayChange()
+    }
+
+    /**
+     * Phones stay portrait; tablets and unfolded foldables (smallest width
+     * >= 600 dp) rotate freely. Android 16 already ignores the manifest
+     * portrait lock on large displays; setting UNSPECIFIED explicitly gives
+     * Android 10-15 tablets the same adaptive behavior while keeping the
+     * phone lock (and the same threshold Google uses).
+     */
+    private fun applyOrientationPolicy(config: Configuration = resources.configuration) {
+        val largeScreen = config.smallestScreenWidthDp >= LARGE_SCREEN_MIN_WIDTH_DP
+        val desired = if (largeScreen) {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        if (requestedOrientation != desired) {
+            requestedOrientation = desired
+        }
     }
 
     private fun pauseWebViewForBackground() {
@@ -760,22 +800,30 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Prompt for the microphone from the activity that can show the dialog. */
-    private fun requestMicrophoneAccess(): CompletableFuture<Boolean> =
-        requestRuntimePermission(
+    private fun requestMicrophoneAccess(): CompletableFuture<Boolean> {
+        if (!DeviceCapabilities.hasMicrophone(this)) {
+            return CompletableFuture.completedFuture(false)
+        }
+        return requestRuntimePermission(
             permission = Manifest.permission.RECORD_AUDIO,
             pending = { microphoneRequest },
             setPending = { microphoneRequest = it },
             launch = { microphoneLauncher.launch(it) },
         )
+    }
 
     /** Prompt for the camera from the activity that can show the dialog. */
-    private fun requestCameraAccess(): CompletableFuture<Boolean> =
-        requestRuntimePermission(
+    private fun requestCameraAccess(): CompletableFuture<Boolean> {
+        if (!DeviceCapabilities.hasCamera(this)) {
+            return CompletableFuture.completedFuture(false)
+        }
+        return requestRuntimePermission(
             permission = Manifest.permission.CAMERA,
             pending = { cameraRequest },
             setPending = { cameraRequest = it },
             launch = { cameraLauncher.launch(it) },
         )
+    }
 
     /** Keep system bars transparent and flip their icon/pill contrast with the active theme. */
     @Suppress("DEPRECATION")
@@ -1145,13 +1193,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun showPreloadWebViewGate(verdict: WebViewCompatibilityPolicy.Verdict) {
+    private fun showPreloadWebViewGate(
+        verdict: WebViewCompatibilityPolicy.Verdict,
+        initFailed: Boolean = false,
+    ) {
         if (isFinishing || isDestroyed || preloadGate != null) return
-        val info = gateInfoFor(verdict, postLoadProbe = false)
+        val info = gateInfoFor(verdict, postLoadProbe = false).copy(initFailed = initFailed)
         val controller = WebViewUpdateScreen.build(
             activity = this,
             info = info,
-            onUpdate = { WebViewUpdateScreen.openPlayStore(this, info.providerPackage) },
+            onUpdate = { WebViewUpdateScreen.openUpdate(this, info.providerPackage) },
             onRecheck = {
                 if (debugForcedGate == null &&
                     currentWebViewProviderVerdict() == WebViewCompatibilityPolicy.Verdict.COMPATIBLE
@@ -1159,7 +1210,11 @@ class MainActivity : ComponentActivity() {
                     startRendererFromWebViewGate()
                 } else {
                     preloadGate?.showMessage(
-                        "Still not updated. Update Android System WebView in Google Play, then try again.",
+                        if (initFailed) {
+                            "WebView still failed to start. Update or reinstall Android System WebView, then try again."
+                        } else {
+                            "Still not updated. Update Android System WebView, then try again."
+                        },
                     )
                 }
             },
@@ -1238,11 +1293,9 @@ class MainActivity : ComponentActivity() {
                     webViewProbeInFlight = false
                     handleWebViewCapabilityProbe(probe)
                 }
-                webViewProbeAttempts >= 28 -> {
+                webViewProbeAttempts >= 75 -> {
                     webViewProbeInFlight = false
-                    Log.w(TAG, "WebView capability probe timed out; continuing without gate")
-                    webViewProbePassed = true
-                    dismissPostLoadWebViewGate()
+                    handleWebViewCapabilityProbeTimeout()
                 }
                 else -> mainHandler.postDelayed({ pollWebViewCapabilityProbe() }, 160)
             }
@@ -1276,7 +1329,7 @@ class MainActivity : ComponentActivity() {
         }
         if (postLoadGate != null) {
             postLoadGate?.showMessage(
-                "Still missing required WebView features. Check for an update in Google Play, then try again.",
+                "Still missing required WebView features. Check for an update, then try again.",
             )
             return
         }
@@ -1285,13 +1338,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun showPostLoadWebViewGate(postLoadProbe: Boolean) {
+    private fun handleWebViewCapabilityProbeTimeout() {
+        Log.w(TAG, "WebView capability probe timed out after ${webViewProbeAttempts} polls")
+        if (postLoadGate != null) {
+            postLoadGate?.showMessage(
+                "WebView still hasn't responded. Check for an update, then try again.",
+            )
+            return
+        }
+        if (!webViewProbePassed) {
+            showPostLoadWebViewGate(postLoadProbe = true, probeTimedOut = true)
+        }
+    }
+
+    private fun showPostLoadWebViewGate(
+        postLoadProbe: Boolean,
+        probeTimedOut: Boolean = false,
+    ) {
         if (isFinishing || isDestroyed || postLoadGate != null || !::root.isInitialized) return
-        val info = gateInfoFor(WebViewCompatibilityPolicy.Verdict.BLOCK_WITH_CONTINUE, postLoadProbe)
+        val info = gateInfoFor(
+            WebViewCompatibilityPolicy.Verdict.BLOCK_WITH_CONTINUE,
+            postLoadProbe,
+        ).copy(probeTimedOut = probeTimedOut)
         val controller = WebViewUpdateScreen.build(
             activity = this,
             info = info,
-            onUpdate = { WebViewUpdateScreen.openPlayStore(this, info.providerPackage) },
+            onUpdate = { WebViewUpdateScreen.openUpdate(this, info.providerPackage) },
             onRecheck = { startWebViewCapabilityProbe() },
             onContinue = {
                 webViewProbePassed = true
@@ -1485,6 +1557,9 @@ class MainActivity : ComponentActivity() {
 
         private const val TAG = "TapSwoop"
         private const val WEB_TAG = "TapSwoopWeb"
+
+        /** Android 16's large-screen threshold: smallest width >= 600 dp. */
+        private const val LARGE_SCREEN_MIN_WIDTH_DP = 600
         private const val HOST_NAME = "__tapswoopHost"
 
         /** If an outgoing handoff shows no pause/focus loss in this window, treat it as stale. */

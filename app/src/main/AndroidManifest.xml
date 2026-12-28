@@ -35,6 +35,11 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
+    <!-- Phones open in portrait, but tablets/foldables rotate freely (runtime
+         policy for sw>=600dp and Android 16's ignored orientation lock), so
+         Play must not infer a required portrait-only display feature from the
+         activity's screenOrientation attribute. -->
+    <uses-feature android:name="android.hardware.screen.portrait" android:required="false" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

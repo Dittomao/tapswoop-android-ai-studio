@@ -691,6 +691,12 @@ object CameraBubble {
     fun beginTrackSegment(context: Context, file: File): TrackHandle {
         val handle = TrackHandle(file)
         val app = context.applicationContext
+        if (!DeviceCapabilities.hasCamera(app)) {
+            handle.failed = true
+            handle.failureReason = "No camera on this device"
+            handle.stopped.countDown()
+            return handle
+        }
         if (previewWhileRecording) {
             // Mode B: the live preview is burned into the screen track.
             // Starting a recorder here would put a second bubble (the
@@ -1011,6 +1017,10 @@ object CameraBubble {
     private fun startInternal(app: Context) {
         synchronized(lock) {
             if (attached) return
+        }
+        if (!DeviceCapabilities.hasCamera(app)) {
+            Log.w(TAG, "camera bubble skipped: no camera hardware")
+            return
         }
         if (!Settings.canDrawOverlays(app)) {
             Log.w(TAG, "camera bubble skipped: overlay permission missing")

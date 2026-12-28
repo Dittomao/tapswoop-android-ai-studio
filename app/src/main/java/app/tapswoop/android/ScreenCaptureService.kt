@@ -742,7 +742,10 @@ class ScreenCaptureService : Service() {
 
         val hasAudioPermission = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-        microphoneEnabled = intent.getBooleanExtra(EXTRA_MICROPHONE, false) && hasAudioPermission
+        val hasMicrophoneHardware = DeviceCapabilities.hasMicrophone(this)
+        val hasCameraHardware = DeviceCapabilities.hasCamera(this)
+        microphoneEnabled = intent.getBooleanExtra(EXTRA_MICROPHONE, false) &&
+            hasAudioPermission && hasMicrophoneHardware
         systemAudioEnabled = intent.getBooleanExtra(EXTRA_SYSTEM_AUDIO, false) && hasAudioPermission
         micMuted = false
         // The front camera records to a separate sibling track (the editor
@@ -753,6 +756,7 @@ class ScreenCaptureService : Service() {
         // track at all; the take snapshots both decisions here.
         val store = SettingsStore(this)
         cameraEnabled = store.preferredCameraEnabled() &&
+            hasCameraHardware &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
         // Mode B burns the preview *window* into the take, so it also needs

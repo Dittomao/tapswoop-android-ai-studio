@@ -117,7 +117,7 @@ object SileoOverlay {
         val hudTimer: HalogenTimerView? = null,
         val baseUrl: String,
         /** Width of the expanded body, in pixels. */
-        val bodyWidth: Int,
+        var bodyWidth: Int,
     ) {
         var ready = false
         var expanded = false
@@ -705,9 +705,37 @@ object SileoOverlay {
         main.post { reclampHudForDisplayChange() }
     }
 
+    private fun updateInlineSetupWidth(entry: Host) {
+        val screenWidth = entry.activityRoot.width.takeIf { it > 0 } ?: return
+        val density = entry.root.context.resources.displayMetrics.density
+        fun px(dp: Int): Int = (dp * density).roundToInt()
+        val available = (screenWidth - px(24)).coerceAtLeast(1)
+        val newWidth = minOf(px(374), available).coerceAtLeast(minOf(px(260), available))
+        val newCompact = minOf(px(COMPACT_DP), newWidth).coerceAtLeast(minOf(px(160), newWidth))
+        if (newWidth == entry.bodyWidth) return
+        entry.bodyWidth = newWidth
+        entry.root.updateGeometry(
+            compactWidth = newCompact,
+            expandedHeight = null,
+            expanded = entry.expanded,
+            contentWidth = newWidth,
+        )
+        entry.webView?.layoutParams?.let { params ->
+            params.width = newWidth
+            entry.webView?.layoutParams = params
+        }
+    }
+
     private fun reclampHudForDisplayChange() {
         val entry = host ?: return
-        if (!entry.systemWindow || entry.finished.get()) return
+        if (entry.finished.get()) return
+        if (!entry.systemWindow) {
+            // Inline recorder setup (attached to the activity root): follow
+            // rotation, folding and split-screen width changes so the sheet
+            // stays inside the new window bounds.
+            updateInlineSetupWidth(entry)
+            return
+        }
         val wm = entry.windowManager ?: return
         val params = entry.root.layoutParams as? WindowManager.LayoutParams ?: return
         if (params.width <= 0 || params.height <= 0) return
@@ -946,10 +974,11 @@ object SileoOverlay {
 
         val screenWidth = activityRoot.width.takeIf { it > 0 }
             ?: activity.resources.displayMetrics.widthPixels
-        val bodyWidth = minOf(dp(activity, 374), screenWidth - dp(activity, 24))
-            .coerceAtLeast(dp(activity, 260))
+        val availableWidth = (screenWidth - dp(activity, 24)).coerceAtLeast(1)
+        val bodyWidth = minOf(dp(activity, 374), availableWidth)
+            .coerceAtLeast(minOf(dp(activity, 260), availableWidth))
         val compactWidth = minOf(dp(activity, COMPACT_DP), bodyWidth)
-            .coerceAtLeast(dp(activity, 160))
+            .coerceAtLeast(minOf(dp(activity, 160), bodyWidth))
         val compactHeight = dp(activity, 64)
         val initialExpandedHeight = dp(activity, INITIAL_BODY_HEIGHT_DP)
         val topMarginPx = dp(activity, 12)
@@ -1053,7 +1082,8 @@ object SileoOverlay {
         // Re-attach the camera preview with the setup when it was left on:
         // toggling on starts it, reopening the setup should show it again.
         val appContext = activity.applicationContext
-        if (SettingsStore(appContext).preferredCameraEnabled() &&
+        if (DeviceCapabilities.hasCamera(appContext) &&
+            SettingsStore(appContext).preferredCameraEnabled() &&
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -1175,11 +1205,16 @@ object SileoOverlay {
                 if (host !== entry || entry.finished.get()) return@post
                 val context = entry.root.context
                 val store = SettingsStore(context)
-                val cameraEnabled = store.preferredCameraEnabled() &&
+                val cameraAvailable = DeviceCapabilities.hasCamera(context)
+                val microphoneAvailable = DeviceCapabilities.hasMicrophone(context)
+                val cameraEnabled = cameraAvailable &&
+                    store.preferredCameraEnabled() &&
                     ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
                     PackageManager.PERMISSION_GRANTED
                 val detail = JSONObject().apply {
                     put("cameraEnabled", cameraEnabled)
+                    put("cameraAvailable", cameraAvailable)
+                    put("microphoneAvailable", microphoneAvailable)
                     put(
                         "showCameraPreviewWhileRecording",
                         CameraPreviewWhileRecordingPolicy.effectiveShowPreviewWhileRecording(
@@ -1190,7 +1225,7 @@ object SileoOverlay {
                     )
                     put(
                         "microphoneEnabled",
-                        store.preferredMicrophoneEnabled(defaultValue = true),
+                        microphoneAvailable && store.preferredMicrophoneEnabled(defaultValue = true),
                     )
                     put(
                         "systemAudioEnabled",
@@ -1211,8 +1246,9 @@ object SileoOverlay {
                 val context = entry.root.context
                 val density = context.resources.displayMetrics.density
                 if (expandedHeightCss > 0.0) {
+                    val maxHeight = (entry.webView?.height ?: 0).coerceAtLeast(1)
                     val height = (expandedHeightCss * density).roundToInt()
-                        .coerceIn(dp(context, 64), (entry.webView?.height ?: 0).coerceAtLeast(dp(context, 64)))
+                        .coerceIn(minOf(dp(context, 64), maxHeight), maxHeight)
                     entry.root.updateGeometry(compactWidth = null, expandedHeight = height, expanded = entry.expanded)
                 }
             }
@@ -1225,13 +1261,16 @@ object SileoOverlay {
                 val context = entry.root.context
                 val density = context.resources.displayMetrics.density
                 val newHeight = if (expanded && heightCss > 0.0) {
+                    val maxHeight = (entry.webView?.height ?: 0).coerceAtLeast(1)
                     (heightCss * density).roundToInt()
-                        .coerceIn(dp(context, 64), (entry.webView?.height ?: 0).coerceAtLeast(dp(context, 64)))
+                        .coerceIn(minOf(dp(context, 64), maxHeight), maxHeight)
                 } else {
                     null
                 }
                 val newCompact = if (!expanded && pillCss > 0.0) {
-                    ((pillCss + 24.0) * density).roundToInt().coerceIn(dp(context, 160), entry.bodyWidth)
+                    val maxWidth = entry.bodyWidth.coerceAtLeast(1)
+                    ((pillCss + 24.0) * density).roundToInt()
+                        .coerceIn(minOf(dp(context, 160), maxWidth), maxWidth)
                 } else {
                     null
                 }
@@ -1286,12 +1325,25 @@ object SileoOverlay {
         }
 
         @JavascriptInterface
-        fun microphone(): Boolean =
-            SettingsStore(entry.root.context).preferredMicrophoneEnabled(defaultValue = true)
+        fun microphone(): Boolean {
+            val context = entry.root.context
+            return DeviceCapabilities.hasMicrophone(context) &&
+                SettingsStore(context).preferredMicrophoneEnabled(defaultValue = true)
+        }
 
         @JavascriptInterface
         fun setMicrophone(enabled: Boolean) {
-            SettingsStore(entry.root.context)
+            val context = entry.root.context
+            if (enabled && !DeviceCapabilities.hasMicrophone(context)) {
+                SettingsStore(context)
+                    .mergeRecordingPreference(SettingsStore.KEY_MICROPHONE_ENABLED, false)
+                main.post {
+                    Toast.makeText(context, "This device has no microphone.", Toast.LENGTH_LONG).show()
+                }
+                emitRecorderSync()
+                return
+            }
+            SettingsStore(context)
                 .mergeRecordingPreference(SettingsStore.KEY_MICROPHONE_ENABLED, enabled)
             emitRecorderSync()
         }
@@ -1309,7 +1361,8 @@ object SileoOverlay {
         @JavascriptInterface
         fun camera(): Boolean {
             val context = entry.root.context
-            return SettingsStore(context).preferredCameraEnabled() &&
+            return DeviceCapabilities.hasCamera(context) &&
+                SettingsStore(context).preferredCameraEnabled() &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
                 PackageManager.PERMISSION_GRANTED
         }
@@ -1329,6 +1382,15 @@ object SileoOverlay {
                     store.mergeRecordingPreference(SettingsStore.KEY_CAMERA_ENABLED, false)
                     CameraBubble.stop()
                     emitRecorderSync()
+                    return@post
+                }
+                if (!DeviceCapabilities.hasCamera(context)) {
+                    // Camera-less tablets/Chromebooks: never persist an "on"
+                    // preference or ask for a permission that cannot capture.
+                    store.mergeRecordingPreference(SettingsStore.KEY_CAMERA_ENABLED, false)
+                    CameraBubble.stop()
+                    emitRecorderSync()
+                    Toast.makeText(context, "This device has no camera.", Toast.LENGTH_LONG).show()
                     return@post
                 }
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -1485,10 +1547,11 @@ object SileoOverlay {
         private fun startRecording(entry: Host, microphone: Boolean, systemAudio: Boolean) {
             if (host !== entry || starting) return
             val context = entry.root.context.applicationContext
+            val microphoneWanted = microphone && DeviceCapabilities.hasMicrophone(context)
             starting = true
             SettingsStore(context).mergeRecordingPreferences(
                 mapOf(
-                    SettingsStore.KEY_MICROPHONE_ENABLED to microphone,
+                    SettingsStore.KEY_MICROPHONE_ENABLED to microphoneWanted,
                     SettingsStore.KEY_SYSTEM_AUDIO_ENABLED to systemAudio,
                 ),
             )
@@ -1503,7 +1566,7 @@ object SileoOverlay {
                     pendingStartRunnable = null
                     if (host !== entry || entry.finished.get() || !starting) return
                     val request = try {
-                        CaptureSession.start(context, microphone, systemAudio)
+                        CaptureSession.start(context, microphoneWanted, systemAudio)
                     } catch (error: Throwable) {
                         starting = false
                         CaptureSession.clearOverlayTake()

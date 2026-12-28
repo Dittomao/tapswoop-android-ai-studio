@@ -74,7 +74,11 @@ class WebViewCompatibilityPolicyTest {
             "com.google.android.webview.beta",
             "com.google.android.webview.dev",
             "com.google.android.webview.canary",
+            "com.google.android.webview.debug",
             "com.android.chrome",
+            "com.chrome.beta",
+            "com.chrome.dev",
+            "com.chrome.canary",
             "com.android.webview",
         )) {
             assertEquals(
@@ -106,6 +110,17 @@ class WebViewCompatibilityPolicyTest {
         assertEquals(
             WebViewCompatibilityPolicy.Verdict.COMPATIBLE,
             WebViewCompatibilityPolicy.evaluateProvider("com.vendor.webview", null),
+        )
+        // Huawei and Amazon use vendor version schemes (15.0.4.326 and
+        // 142-7444) that are not Chromium milestones; pre-load must not parse
+        // them as Chromium and must defer to the post-load probe.
+        assertEquals(
+            WebViewCompatibilityPolicy.Verdict.COMPATIBLE,
+            WebViewCompatibilityPolicy.evaluateProvider("com.huawei.webview", "15.0.4.326"),
+        )
+        assertEquals(
+            WebViewCompatibilityPolicy.Verdict.COMPATIBLE,
+            WebViewCompatibilityPolicy.evaluateProvider("com.amazon.webview.chromium", "142-7444"),
         )
     }
 
@@ -216,5 +231,50 @@ class WebViewCompatibilityPolicyTest {
             "com.google.android.webview",
             WebViewCompatibilityPolicy.playStoreIdFor(null),
         )
+        assertEquals(
+            "com.google.android.webview",
+            WebViewCompatibilityPolicy.playStoreIdFor("com.google.android.webview.debug"),
+        )
+        assertEquals(
+            "com.chrome.beta",
+            WebViewCompatibilityPolicy.playStoreIdFor("com.chrome.beta"),
+        )
+    }
+
+    @Test
+    fun updateRoutesStayStoreAwareForVendorWebViews() {
+        for (pkg in listOf(
+            "com.google.android.webview",
+            "com.google.android.webview.beta",
+            "com.android.chrome",
+            "com.chrome.dev",
+        )) {
+            assertEquals(pkg, WebViewCompatibilityPolicy.UpdateRoute.PLAY_STORE, WebViewCompatibilityPolicy.updateRouteFor(pkg))
+            assertEquals("Update in Google Play", WebViewCompatibilityPolicy.updateButtonLabelFor(pkg))
+        }
+        assertEquals(
+            WebViewCompatibilityPolicy.UpdateRoute.PLAY_STORE,
+            WebViewCompatibilityPolicy.updateRouteFor(null),
+        )
+        assertEquals(
+            WebViewCompatibilityPolicy.UpdateRoute.HUAWEI_APPGALLERY,
+            WebViewCompatibilityPolicy.updateRouteFor("com.huawei.webview"),
+        )
+        assertEquals(
+            "Update in AppGallery",
+            WebViewCompatibilityPolicy.updateButtonLabelFor("com.huawei.webview"),
+        )
+        for (pkg in listOf(
+            "com.amazon.webview.chromium",
+            "com.android.webview",
+            "com.google.android.webview.debug",
+            "com.vendor.webview",
+        )) {
+            assertEquals(pkg, WebViewCompatibilityPolicy.UpdateRoute.APP_INFO, WebViewCompatibilityPolicy.updateRouteFor(pkg))
+            assertEquals("Open WebView app info", WebViewCompatibilityPolicy.updateButtonLabelFor(pkg))
+        }
+        assertEquals(false, WebViewCompatibilityPolicy.isPlayDistributedProvider("com.huawei.webview"))
+        assertEquals(false, WebViewCompatibilityPolicy.isPlayDistributedProvider("com.android.webview"))
+        assertEquals(true, WebViewCompatibilityPolicy.isPlayDistributedProvider("com.google.android.webview"))
     }
 }

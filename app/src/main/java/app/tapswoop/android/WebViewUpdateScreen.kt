@@ -8,6 +8,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
+import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -28,6 +29,10 @@ internal data class WebViewGateInfo(
     val versionName: String?,
     /** True when the post-load JavaScript capability probe triggered the gate. */
     val postLoadProbe: Boolean = false,
+    /** True when constructing/starting the WebView itself failed before load. */
+    val initFailed: Boolean = false,
+    /** True when the post-load probe did not respond before its deadline. */
+    val probeTimedOut: Boolean = false,
 )
 
 /**
@@ -163,7 +168,7 @@ internal object WebViewUpdateScreen {
 
         val primary = screenButton(
             activity = activity,
-            label = "Update in Google Play",
+            label = WebViewCompatibilityPolicy.updateButtonLabelFor(info.providerPackage),
             textColor = palette.primaryInk,
             background = roundedBackground(palette.primary, dp(16)),
             rippleColor = palette.primaryInk,
@@ -171,7 +176,8 @@ internal object WebViewUpdateScreen {
         ) {
             if (!onUpdate()) {
                 controller.showMessage(
-                    "Couldn't open Google Play. Open Google Play and search for Android System WebView.",
+                    "Couldn't open the update screen. Open your device's app store or " +
+                        "Settings → Apps → Android System WebView.",
                 )
             }
         }
@@ -255,18 +261,43 @@ internal object WebViewUpdateScreen {
     }
 
     /**
-     * Opens the Play Store listing for the installed WebView provider, or
-     * falls back to the Play website. Returns false if nothing could handle
-     * either link so the screen can show actionable guidance.
+     * Opens the right update destination for the installed WebView provider:
+     * Google Play for Play-distributed WebViews, Huawei AppGallery for
+     * `com.huawei.webview`, and app info for vendor/AOSP providers without a
+     * store listing. Every route falls back to the provider's app info page
+     * and finally general Settings. Returns false only when nothing could be
+     * opened so the screen can show actionable guidance.
      */
-    fun openPlayStore(activity: Activity, providerPackage: String?): Boolean {
-        val id = WebViewCompatibilityPolicy.playStoreIdFor(providerPackage)
-        // Target the Play Store explicitly first: a bare market:// link can
-        // pop an "Open with" chooser on OEMs with their own app market.
-        val attempts = listOf(
-            Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$id")).setPackage("com.android.vending"),
-            Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$id")),
-        )
+    fun openUpdate(activity: Activity, providerPackage: String?): Boolean {
+        val route = WebViewCompatibilityPolicy.updateRouteFor(providerPackage)
+        val appInfo = providerPackage?.let { appInfoIntent(it) }
+        val attempts = mutableListOf<Intent>()
+        when (route) {
+            WebViewCompatibilityPolicy.UpdateRoute.PLAY_STORE -> {
+                val id = WebViewCompatibilityPolicy.playStoreIdFor(providerPackage)
+                // Target the Play Store explicitly first: a bare market:// link
+                // can pop an "Open with" chooser on OEMs with their own app
+                // market.
+                attempts += Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$id"))
+                    .setPackage("com.android.vending")
+                attempts += Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://play.google.com/store/apps/details?id=$id"),
+                )
+                appInfo?.let { attempts += it }
+            }
+            WebViewCompatibilityPolicy.UpdateRoute.HUAWEI_APPGALLERY -> {
+                attempts += Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("appmarket://details?id=${providerPackage ?: "com.huawei.webview"}"),
+                ).setPackage("com.huawei.appmarket")
+                appInfo?.let { attempts += it }
+            }
+            WebViewCompatibilityPolicy.UpdateRoute.APP_INFO -> {
+                appInfo?.let { attempts += it }
+                attempts += Intent(Settings.ACTION_SETTINGS)
+            }
+        }
         for (intent in attempts) {
             val opened = runCatching { activity.startActivity(intent) }.isSuccess
             if (opened) return true
@@ -274,27 +305,56 @@ internal object WebViewUpdateScreen {
         return false
     }
 
+    private fun appInfoIntent(packageName: String): Intent =
+        Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", packageName, null),
+        )
+
     private fun bodyText(info: WebViewGateInfo): String {
         val version = info.versionName?.trim()?.takeIf { it.isNotEmpty() }
         val named = if (version != null) "Android System WebView $version" else "Android System WebView"
+        val route = WebViewCompatibilityPolicy.updateRouteFor(info.providerPackage)
+        val updatePlace = when (route) {
+            WebViewCompatibilityPolicy.UpdateRoute.PLAY_STORE ->
+                "Update it in Google Play, then come back and TapSwoop will check again."
+            WebViewCompatibilityPolicy.UpdateRoute.HUAWEI_APPGALLERY ->
+                "Update it in AppGallery or System Update, then come back and TapSwoop will check again."
+            WebViewCompatibilityPolicy.UpdateRoute.APP_INFO ->
+                "Update it through your device's app store or system update, then come back and " +
+                    "TapSwoop will check again."
+        }
         return when {
+            info.initFailed && info.providerPackage == null ->
+                "Android System WebView failed to start on this device, so TapSwoop's editor " +
+                    "cannot open. Install or re-enable Android System WebView (or your device's " +
+                    "WebView provider) from your device's app store or Settings, then come back and " +
+                    "TapSwoop will check again."
+            info.initFailed ->
+                "$named failed to start on this device, so TapSwoop's editor cannot open. " +
+                    "Update or reinstall Android System WebView from your device's app store or " +
+                    "Settings → Apps, then come back and TapSwoop will check again."
             info.verdict == WebViewCompatibilityPolicy.Verdict.BLOCK && info.providerPackage == null ->
                 "This device doesn't have a usable Android System WebView, so TapSwoop's editor " +
-                    "cannot start. Install or enable Android System WebView in Google Play, then come " +
-                    "back and TapSwoop will check again."
+                    "cannot start. Install or enable Android System WebView from your device's app " +
+                    "store, then come back and TapSwoop will check again."
             info.verdict == WebViewCompatibilityPolicy.Verdict.BLOCK ->
                 "$named is too old for TapSwoop. The editor needs Android System WebView " +
                     "${WebViewCompatibilityPolicy.MIN_FULL_UI_MAJOR} or newer to preview and export video. " +
-                    "Update it in Google Play, then come back and TapSwoop will check again."
+                    updatePlace
+            info.postLoadProbe && info.probeTimedOut ->
+                "$named didn't respond to TapSwoop's capability check. It may be busy, very old, or " +
+                    "unable to run the editor. Check for an update, then try again. You can continue " +
+                    "anyway, but some editing or export options may not work."
             info.postLoadProbe ->
                 "$named is missing features TapSwoop needs to preview or export video. Check for an " +
-                    "update in Google Play, then try again. You can continue anyway, but some editing " +
+                    "update, then try again. You can continue anyway, but some editing " +
                     "or export options may not work."
             else ->
                 "$named is older than TapSwoop recommends. Version " +
                     "${WebViewCompatibilityPolicy.MIN_FULL_UI_MAJOR} or newer gives the best editor and " +
-                    "export experience. Update it in Google Play, then try again. You can continue " +
-                    "anyway, but some screens or export options may not work."
+                    "export experience. $updatePlace You can continue anyway, but some screens or " +
+                    "export options may not work."
         }
     }
 

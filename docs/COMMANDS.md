@@ -49,8 +49,16 @@ arm64-only; Whisper captions are unavailable in this debug APK):
 adb -s emulator-5554 install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The API 37 emulator exposes no hardware H.264 encoder, so exports fall back
-from `SurfaceTranscoder` to WebCodecs there.
+The API 37 emulator exposes no hardware H.264 encoder. `SurfaceTranscoder`
+now walks its software Codec2 fallback (`OMX.google.h264.encoder` /
+`c2.android.avc.encoder`) and completes exports there; `verify-audio-export.mjs`
+was verified on this path (logcat `enc=OMX.google.h264.encoder`). WebCodecs
+remains the fallback when native surface export fails.
+
+Device-compatibility variant AVDs (`NoCam_API37`, `Tablet_API37`), the camera-less
+and tablet rotation/resize checks, forced WebView gate launches and the
+software-encoder export evidence are documented in
+[DEVICE-COMPATIBILITY.md](DEVICE-COMPATIBILITY.md).
 
 For the four-key motion gate, run `verify-autozoom.mjs` **without** flags,
 then `verify-motion-export.mjs`, then `dev/measure-zoom.py` with `--clock`

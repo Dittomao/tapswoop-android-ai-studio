@@ -370,6 +370,11 @@ object CaptureSession {
         wantsSystemAudio: Boolean = SettingsStore(context).preferredSystemAudioEnabled(defaultValue = true),
         quickRecord: Boolean = false,
     ): CompletableFuture<JSONObject> {
+        val app = context.applicationContext
+        // A device without microphone hardware records video (and optionally
+        // app audio through AudioPlaybackCapture) without prompting for a
+        // microphone that can never produce samples.
+        val microphoneWanted = wantsMicrophone && DeviceCapabilities.hasMicrophone(app)
         synchronized(lock) {
             if (phase != Phase.IDLE) {
                 return CompletableFuture.completedFuture(failure("A recording is already in progress"))
@@ -393,7 +398,7 @@ object CaptureSession {
             }
             val future = CompletableFuture<JSONObject>()
             pendingStart = future
-            pendingMicrophone = wantsMicrophone
+            pendingMicrophone = microphoneWanted
             pendingSystemAudio = wantsSystemAudio
             pendingQuickRecord = quickRecord
             // A new take owns the stop/answer window. Without this, a stop
@@ -404,8 +409,8 @@ object CaptureSession {
             // until its adopter claims it.
             lastOutput = null
             lastOutputClaimed = false
-            Log.i(TAG, "start requested (microphone=$wantsMicrophone systemAudio=$wantsSystemAudio quick=$quickRecord)")
-            noteDiag("start requested microphone=$wantsMicrophone systemAudio=$wantsSystemAudio")
+            Log.i(TAG, "start requested (microphone=$microphoneWanted systemAudio=$wantsSystemAudio quick=$quickRecord)")
+            noteDiag("start requested microphone=$microphoneWanted systemAudio=$wantsSystemAudio")
             if (pendingRecovery != null) {
                 noteDiag("delivering pending recording for adoption before new take")
                 Handler(Looper.getMainLooper()).post {
@@ -417,7 +422,6 @@ object CaptureSession {
                 }
             }
 
-            val app = context.applicationContext
             val wanted = mutableListOf<String>()
             // Notifications are how capture is stopped once the user is in
             // another app, so ask for them before they matter.
@@ -427,7 +431,7 @@ object CaptureSession {
             ) {
                 wanted += Manifest.permission.POST_NOTIFICATIONS
             }
-            if ((wantsMicrophone || wantsSystemAudio) &&
+            if ((microphoneWanted || wantsSystemAudio) &&
                 ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) !=
                 PackageManager.PERMISSION_GRANTED
             ) {
@@ -561,7 +565,8 @@ object CaptureSession {
                 context,
                 resultCode,
                 data,
-                capturesMicrophone = wantsMicrophone && hasAudioPerm,
+                capturesMicrophone = wantsMicrophone && hasAudioPerm &&
+                    DeviceCapabilities.hasMicrophone(context),
                 capturesSystemAudio = wantsSystemAudio && hasAudioPerm,
             )
         } catch (error: Throwable) {

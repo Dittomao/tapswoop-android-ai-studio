@@ -901,6 +901,48 @@ top.
   `docs/WALLPAPERS.md`.
 
 
+## Device compatibility hardening (2026-12-28, same branch)
+
+Research-backed follow-up for the untestable matrix; details/sources in
+`docs/DEVICE-COMPATIBILITY.md`.
+
+- **WebView:** provider-aware update routes (Play / Huawei AppGallery / app
+  info), expanded Chromium provider list, WebView construction failure shows
+  native gate, probe timeout fails closed to the Continue-anyway gate.
+- **OEM:** ordered fallback autostart targets for OPPO/realme, OnePlus,
+  vivo/iQOO, Huawei/Honor and Samsung; new Transsion (TECNO/Infinix/itel/Spark)
+  profile + Phone Master autostart targets and UI steps in `bridge/android.js`
+  (copied to `bridge-host/`). OnePlus 16's `com.oplus.battery` startup
+  activities are signature-protected (SecurityException) so they are last
+  resort before battery/app-info fallbacks.
+- **Export:** per-codec codec-default candidate, progressive optional-key
+  configure attempts, runtime decoder retry to the next decoder, 1 ms PTS
+  tolerance, ConstrainedHigh support, `dec=` logging in `SurfaceTranscoder`.
+- **Hardware-less/large screens:** new `DeviceCapabilities.kt` guards camera/mic
+  in `SileoOverlay`, `CameraBubble`, `CaptureSession`, `ScreenCaptureService`;
+  inline setup width adapts/clamps on rotation/resize; `MainActivity` sets
+  `SCREEN_ORIENTATION_UNSPECIFIED` at sw>=600dp (phones stay portrait);
+  manifest declares `screen.portrait` optional.
+- **Verified:** emulator API 37 software-codec export (`verify-audio-export`
+  240f 60fps AAC, `enc=OMX.google.h264.encoder dec=c2.goldfish.h264.decoder`);
+  `NoCam_API37` camera-less recorder/capture (`verify-keep-awake`); `Tablet_API37`
+  sw800dp rotation + setup resize; forced WebView gates; simulated Transsion
+  sheet; Nord 5 hardware export (`verify-audio-export --phone --motion`,
+  `enc=OMX.qcom.video.encoder.avc dec=c2.qti.avc.decoder`, 240f 864x1920).
+  Final gates: bridge 53/53, parity 137/208, Vitest 278/278 (12 files), tsc
+  clean, JVM 433/433, lint 0 errors/69 warnings, Chrome UI/export verifiers
+  pass, patch reverse-check/clean apply pass. Final artifacts: AAB `22,429,861` B
+  SHA-256 `363A5145328C2D651791EA0B8332CB2FE363B4DF737B76EC9D067AA1585F6570`;
+  APK `26,034,388` B SHA-256
+  `E5344E31A7E62EF2EC980BC2280DF6843AA01EFE24CF0EB3F054F52FC7D5D354`.
+  Native libs are 16 KB-aligned (`0x4000` PT_LOAD).
+- **Phone state (final 2026-12-28):** only signed release `app.tapswoop.android`
+  installed (debug uninstalled); foreground dark Home, account/Tap focus state
+  preserved, 0 projects; display override kept at the user's `1080x2378@480`
+  (never reset); timeout `1800000`; `screen_sharing_protection` unset; release
+  accessibility service + overlay appop present; test gallery export
+  `20261228-224529-d2fc4b.mp4` removed, older gallery files untouched.
+
 ## Device compatibility pass (2026-12-28, branch `feat/device-compatibility`)
 
 Local commits on `feat/device-compatibility` (not pushed): optional camera/mic
@@ -941,10 +983,11 @@ OEM reliability guidance / Oplus status-bar notice. Details and evidence are in
 - **New device verifiers:** `node dev/verify-keep-awake.mjs`,
   `node dev/verify-reliability-ui.mjs`, `node dev/verify-oplus-workaround.mjs`
   (see `docs/COMMANDS.md`). `dev/verification/` remains ignored.
-- **Phone state (after cleanup):** debug package uninstalled; signed release
-  reinstalled fresh (onboarding 1/6) with accessibility service and overlay
-  appop restored; display override restored to the user's 1080x2378@480
-  (not reset to physical 1272x2800@560); screen
-  timeout restored to 1,800,000 ms; `screen_sharing_protection` unset (default
-  on); `Movies/TapSwoop/20261228-171051-5eab28.mp4` test export removed; older
-  gallery files left untouched.
+- **Phone state (after earlier cleanup):** debug package uninstalled; signed
+  release reinstalled with accessibility service and overlay appop restored;
+  display override restored to the user's 1080x2378@480 (not reset to physical
+  1272x2800@560); screen timeout restored to 1,800,000 ms;
+  `screen_sharing_protection` unset (default on);
+  `Movies/TapSwoop/20261228-171051-5eab28.mp4` test export removed; older
+  gallery files left untouched. See the final hardening state above for the
+  latest install/cleanup.

@@ -762,6 +762,13 @@
 			step("Set TapSwoop's battery optimization to <strong>Don't allow</strong> / Unrestricted if shown."),
 			step("Lock TapSwoop in Recents (swipe its card down)."),
 		];
+		var TRANSSION_STEPS = [
+			step("Open the <strong>Phone Master</strong> app &rarr; <strong>Auto-start management</strong> (older HiOS/XOS: Toolbox &rarr; Auto-start management; some builds: Permission manager &rarr; Auto-start)."),
+			step("Find TapSwoop and turn on <strong>Auto-launch</strong> / <strong>Allow auto-start</strong>."),
+			step("On TapSwoop's app page (Settings &rarr; Apps &rarr; TapSwoop), allow <strong>Background activity</strong> and turn <strong>off</strong> \"Pause app activity if unused\" / \"Remove permissions if app is unused\"."),
+			step("Turn <strong>off</strong> Power Marathon / Power saving while recording, and disable any \"stop apps when locked\" option if shown."),
+			step("Lock TapSwoop in Recents (pull its card down)."),
+		];
 		var OTHER_STEPS = [
 			step("Open Settings &rarr; Apps &rarr; TapSwoop &rarr; <strong>Battery usage</strong> and select <strong>Unrestricted</strong> (wording varies: Allow background activity)."),
 			step("Search Settings for \"autostart\", \"background\", or \"sleeping apps\" and allow TapSwoop there if your phone shows such a list."),
@@ -818,6 +825,12 @@
 				steps: HUAWEI_STEPS,
 				actions: [{ target: "autostart", label: "Open app launch settings" }, { target: "app", label: "Open app settings" }],
 				term: "app launch",
+			},
+			transsion: {
+				heading: "Steps for TECNO / Infinix / itel (HiOS / XOS)",
+				steps: TRANSSION_STEPS,
+				actions: [{ target: "autostart", label: "Open auto-start settings" }, { target: "app", label: "Open app settings" }, { target: "battery", label: "Open battery settings" }],
+				term: "auto-start",
 			},
 			other: {
 				heading: "Steps for your phone",

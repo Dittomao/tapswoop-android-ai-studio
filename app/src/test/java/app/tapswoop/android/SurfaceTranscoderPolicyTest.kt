@@ -192,6 +192,28 @@ class SurfaceTranscoderPolicyTest {
         )
         assertEquals(30_000L, SurfaceTranscoderPolicy.stallTimeoutMs(hardware = true))
         assertEquals(180_000L, SurfaceTranscoderPolicy.stallTimeoutMs(hardware = false))
+        assertEquals(1_000L, SurfaceTranscoderPolicy.ENCODER_PTS_TOLERANCE_US)
+    }
+
+    @Test
+    fun codecDefaultBitrateClampsToAdvertisedRangeWithoutALevel() {
+        assertEquals(
+            12_000_000,
+            SurfaceTranscoderPolicy.clampBitrateToRange(30_000_000, 1_000_000, 12_000_000),
+        )
+        assertEquals(
+            1_000_000,
+            SurfaceTranscoderPolicy.clampBitrateToRange(500_000, 1_000_000, 12_000_000),
+        )
+        assertEquals(
+            8_000_000,
+            SurfaceTranscoderPolicy.clampBitrateToRange(8_000_000, 1_000_000, 12_000_000),
+        )
+        // Invalid upper bounds never yield a zero/negative bitrate.
+        assertEquals(
+            1,
+            SurfaceTranscoderPolicy.clampBitrateToRange(0, 0, 0),
+        )
     }
 
     @Test

@@ -1909,6 +1909,8 @@ class NativeBridge(
             put("success", true)
             put("microphone", permissionState(Manifest.permission.RECORD_AUDIO))
             put("camera", permissionState(Manifest.permission.CAMERA))
+            put("microphoneAvailable", DeviceCapabilities.hasMicrophone(appContext))
+            put("cameraAvailable", DeviceCapabilities.hasCamera(appContext))
         }
 
         "requestMediaPermission" -> {
@@ -2463,6 +2465,8 @@ class NativeBridge(
                 put("permissions", JSONObject().apply {
                     put("microphone", permissionState(Manifest.permission.RECORD_AUDIO))
                     put("camera", permissionState(Manifest.permission.CAMERA))
+                    put("microphoneAvailable", DeviceCapabilities.hasMicrophone(appContext))
+                    put("cameraAvailable", DeviceCapabilities.hasCamera(appContext))
                     put("notifications", if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         permissionState(Manifest.permission.POST_NOTIFICATIONS)
                     } else {

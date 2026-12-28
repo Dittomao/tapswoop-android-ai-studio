@@ -1974,3 +1974,56 @@ Pre-release hardening for varied Android devices; all changes are on
   restored to 1,800,000 ms,
   `screen_sharing_protection` back to unset, and release accessibility/overlay
   restored.
+
+## Device compatibility hardening (2026-12-28)
+
+Follow-up research-backed hardening for the untestable device matrix; full
+sources, matrix and evidence live in
+[DEVICE-COMPATIBILITY.md](DEVICE-COMPATIBILITY.md).
+
+- **WebView gate/update:** full Chromium provider list (incl. WebView debug and
+  Chrome Beta/Dev/Canary); provider-aware update routing (Play, Huawei
+  AppGallery, app info) with app-info/Settings fallbacks; WebView construction
+  failures now show the native gate (`initFailed`) instead of crashing; the
+  post-load probe timeout now shows the `Continue anyway` gate instead of
+  silently continuing.
+- **OEM guidance:** ordered fallback autostart components per OEM (OPPO/realme,
+  OnePlus incl. protected `com.oplus.battery` last-resort, vivo/iQOO,
+  Huawei/Honor, Samsung components) and a new Transsion/HiOS/XOS family
+  (TECNO, Infinix, itel, Spark) with Phone Master targets/steps in
+  `bridge/android.js`.
+- **Export/MediaCodec:** permissive per-codec default candidate (no explicit
+  profile/level/mode), progressive optional-key relaxations for encoder and
+  decoder configure, runtime decoder failure retry with the next decoder,
+  1 ms encoder PTS tolerance, ConstrainedHigh profile support, export
+  `dec=` logging.
+- **Hardware-less and large screens:** `DeviceCapabilities.kt` camera/mic
+  guards in `SileoOverlay`, `CameraBubble`, `CaptureSession` and
+  `ScreenCaptureService`; recorder setup width recomputed/clamped on rotation
+  and narrow windows; `MainActivity` sets `SCREEN_ORIENTATION_UNSPECIFIED` on
+  sw>=600dp (phones stay portrait), manifest declares
+  `android.hardware.screen.portrait` optional so Play does not filter
+  landscape-capable tablets.
+- **Evidence:** emulator API 37 software-encoder export passed
+  (`enc=OMX.google.h264.encoder dec=c2.goldfish.h264.decoder`, 240f 60fps AAC);
+  `NoCam_API37` cameraAvailable=false, camera toggle refuses/stays off and
+  `verify-keep-awake` capture start/stop succeeded; `Tablet_API37` (sw800dp)
+  rotated landscape/portrait preserving state and setup WebView width adapted
+  374->250->374 CSS px on a 720x1600 resize; forced block/continue/probe gates
+  and simulated Transsion sheet passed; Nord 5 hardware export after the
+  refactor passed (`verify-audio-export --phone --motion`, 240f 864x1920 60fps
+  AAC, `enc=OMX.qcom.video.encoder.avc dec=c2.qti.avc.decoder`, 4964 ms) and the
+  debug package/export were cleaned up. Native libs ELF PT_LOAD segments are
+  0x4000 aligned (16 KB pages).
+- **Final gates (2026-12-28 hardening):** bridge `53/53`, strict parity
+  `137/208`, focused Vitest `278/278` (12 files), `tsc --noEmit` clean, JVM
+  `433/433`, `lintDebug` `0` errors / `69` warnings, `update-exporter.mjs
+  --check` OK, packaged Chrome verifiers pass, patch reverse-check and clean
+  apply pass. Signed `app-release.aab` `22,429,861` B SHA-256
+  `363A5145328C2D651791EA0B8332CB2FE363B4DF737B76EC9D067AA1585F6570`;
+  `app-release.apk` `26,034,388` B SHA-256
+  `E5344E31A7E62EF2EC980BC2280DF6843AA01EFE24CF0EB3F054F52FC7D5D354`
+  (`apksigner` v2 upload cert, `zipalign -c -P 16` and `jarsigner -verify` OK);
+  `aapt2` shows camera/mic/screen.portrait as `uses-feature-not-required`.
+  Final release installed over existing data on the Nord 5 and launched to dark
+  Home with the display override `1080x2378@480` intact.

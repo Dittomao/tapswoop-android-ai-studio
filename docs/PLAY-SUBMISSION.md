@@ -87,6 +87,38 @@ Nord 5 on 2026-12-25 (opens Privacy Policy in Chrome).
 
 ## Release artifact to upload
 
+- **2026-12-28 device-compatibility hardening artifacts (supersedes the
+  device-compatibility artifacts immediately below; same `feat/device-compatibility`
+  branch with WebView/provider update routes, WebView init failure gate/probe
+  timeout, OEM/Transsion fallback autostart targets, MediaCodec
+  codec-default/decoder fallbacks, camera/mic-less guards, sw>=600dp adaptive
+  orientation and optional screen.portrait feature):**
+  - Upload target: `app/build/outputs/bundle/release/app-release.aab`
+    (`22,429,861` bytes, SHA-256
+    `363A5145328C2D651791EA0B8332CB2FE363B4DF737B76EC9D067AA1585F6570`)
+  - Local test APK: `app/build/outputs/apk/release/app-release.apk`
+    (`26,034,388` bytes, SHA-256
+    `E5344E31A7E62EF2EC980BC2280DF6843AA01EFE24CF0EB3F054F52FC7D5D354`)
+  - Built with `.\gradlew.bat --offline :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease :app:bundleRelease`
+    (`BUILD SUCCESSFUL`; bridge `53/53`, parity `--strict` `137/208`, focused
+    Vitest `278/278` (12 files), `tsc --noEmit` clean, JVM `433/433`, lint
+    `0` errors / `69` warnings, `update-exporter.mjs --check` OK, packaged
+    Chrome verifiers (`verify-cut-room-ui --save-recovery`, `verify-onboarding-ui`,
+    `verify-recorder-ui`, `verify-export-frames` + `--surface-fallback`) pass,
+    patch reverse-check + clean pinned apply pass; `apksigner` v2 Verifies
+    upload cert, `zipalign -c -P 16` OK, `jarsigner -verify` exit 0).
+  - Emulator variant evidence: API 37 software-encoder export (`enc=OMX.google.h264.encoder`,
+    `dec=c2.goldfish.h264.decoder`, 240f 60fps AAC); `NoCam_API37`
+    (`cameraAvailable:false`, recorder Camera toggle stays off, capture
+    start/stop pass); `Tablet_API37` sw800dp landscape/portrait rotation and
+    374→250→374 CSS px setup resize; forced `block`/`continue`/`probe` WebView
+    gates; simulated Transsion reliability sheet. Nord 5 hardware export
+    (`verify-audio-export --phone --motion`, 240f 864x1920 60fps AAC,
+    `enc=OMX.qcom.video.encoder.avc dec=c2.qti.avc.decoder`) passed and debug
+    package/export cleaned; final release installed over existing data on the
+    Nord 5 (display override `1080x2378@480` preserved).
+  - `aapt2`: camera/microphone/screen.portrait are `uses-feature-not-required`;
+    native `PT_LOAD` align `0x4000` (16 KB pages).
 - **2026-12-28 device-compatibility artifacts (`feat/device-compatibility`:
   optional camera/mic hardware, WebView compatibility gate, screen-awake
   recording, budget-phone export fallback, OEM reliability guide, Oplus

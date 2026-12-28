@@ -53,6 +53,9 @@ internal object ReliabilityGuidance {
             listOf("vivo", "iqoo").any { haystack.contains(it) } -> "vivo"
             haystack.contains("huawei") -> "huawei"
             listOf("honor", "hihonor").any { haystack.contains(it) } -> "honor"
+            // Transsion (HiOS/XOS): TECNO, Infinix and itel ship Phone Master
+            // with an aggressive auto-start manager, common on budget phones.
+            listOf("tecno", "infinix", "itel", "transsion").any { haystack.contains(it) } -> "transsion"
             else -> "other"
         }
     }
@@ -65,39 +68,108 @@ internal object ReliabilityGuidance {
                 haystack.contains("realme") -> "realme"
                 else -> "oppo"
             }
-            "xiaomi", "samsung", "vivo", "huawei", "honor" -> family
+            "xiaomi", "samsung", "vivo", "huawei", "honor", "transsion" -> family
             else -> "other"
         }
     }
 
-    /** Best-effort vendor autostart page; callers always keep stock fallbacks. */
-    fun autostartTarget(profile: String): AutostartTarget? = when (profile) {
-        "xiaomi" -> AutostartTarget(
-            "com.miui.securitycenter",
-            "com.miui.permcenter.autostart.AutoStartManagementActivity",
+    /** Best-effort vendor autostart targets in preference order; callers keep stock fallbacks. */
+    fun autostartTargets(profile: String): List<AutostartTarget> = when (profile) {
+        "xiaomi" -> listOf(
+            AutostartTarget(
+                "com.miui.securitycenter",
+                "com.miui.permcenter.autostart.AutoStartManagementActivity",
+            ),
         )
-        "oppo", "realme" -> AutostartTarget(
-            "com.coloros.safecenter",
-            "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+        "oppo", "realme" -> listOf(
+            AutostartTarget(
+                "com.coloros.safecenter",
+                "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+            ),
+            AutostartTarget(
+                "com.coloros.safecenter",
+                "com.coloros.safecenter.startupapp.StartupAppListActivity",
+            ),
+            AutostartTarget(
+                "com.oppo.safe",
+                "com.oppo.safe.permission.startup.StartupAppListActivity",
+            ),
+            AutostartTarget(
+                "com.oplus.battery",
+                "com.oplus.startupapp.view.StartupAppListActivity",
+            ),
         )
-        "oneplus" -> AutostartTarget(
-            "com.oneplus.security",
-            "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity",
+        "oneplus" -> listOf(
+            AutostartTarget(
+                "com.oneplus.security",
+                "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity",
+            ),
+            AutostartTarget(
+                "com.coloros.safecenter",
+                "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+            ),
+            AutostartTarget(
+                "com.coloros.safecenter",
+                "com.coloros.safecenter.startupapp.StartupAppListActivity",
+            ),
+            AutostartTarget(
+                "com.oplus.battery",
+                "com.oplus.startupapp.view.StartupAppListActivity",
+            ),
         )
-        "vivo" -> AutostartTarget(
-            "com.vivo.permissionmanager",
-            "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+        "vivo" -> listOf(
+            AutostartTarget(
+                "com.vivo.permissionmanager",
+                "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+            ),
+            AutostartTarget(
+                "com.iqoo.secure",
+                "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity",
+            ),
+            AutostartTarget(
+                "com.iqoo.secure",
+                "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager",
+            ),
         )
-        "huawei" -> AutostartTarget(
-            "com.huawei.systemmanager",
-            "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+        "huawei" -> listOf(
+            AutostartTarget(
+                "com.huawei.systemmanager",
+                "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+            ),
+            AutostartTarget(
+                "com.huawei.systemmanager",
+                "com.huawei.systemmanager.optimize.process.ProtectActivity",
+            ),
         )
-        "honor" -> AutostartTarget(
-            "com.hihonor.systemmanager",
-            "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+        "honor" -> listOf(
+            AutostartTarget(
+                "com.hihonor.systemmanager",
+                "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+            ),
+            AutostartTarget(
+                "com.hihonor.systemmanager",
+                "com.hihonor.systemmanager.optimize.process.ProtectActivity",
+            ),
+            AutostartTarget(
+                "com.huawei.systemmanager",
+                "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+            ),
         )
-        else -> null
+        "transsion" -> listOf(
+            AutostartTarget(
+                "com.transsion.phonemaster",
+                "com.cyin.himgr.autostart.AutoStartActivity",
+            ),
+            AutostartTarget(
+                "com.transsion.phonemaster",
+                "com.transsion.phonemaster.startupmanager.StartupManagerActivity",
+            ),
+        )
+        else -> emptyList()
     }
+
+    /** First best-effort autostart page for [profile], or null when none is known. */
+    fun autostartTarget(profile: String): AutostartTarget? = autostartTargets(profile).firstOrNull()
 
     /** Appends brand/status fields to an existing permission-status payload. */
     fun appendStatus(json: JSONObject, context: Context) {
@@ -160,11 +232,8 @@ internal object ReliabilityGuidance {
     }
 
     private fun openVendorAutostart(context: Context, profile: String): String? {
-        val primary = autostartTarget(profile) ?: return null
-        openComponent(context, primary)?.let { return it }
-        // Newer OnePlus builds ship the ColorOS/Oplus startup manager.
-        if (profile == "oneplus") {
-            autostartTarget("oppo")?.let { openComponent(context, it)?.let { opened -> return opened } }
+        for (target in autostartTargets(profile)) {
+            openComponent(context, target)?.let { return it }
         }
         return null
     }
@@ -175,15 +244,42 @@ internal object ReliabilityGuidance {
         "vendor",
     )
 
-    private fun openSamsungSleeping(context: Context): String? = tryStart(
-        context,
-        Intent().apply {
-            action = "com.samsung.android.sm.ACTION_OPEN_CHECKABLE_LISTACTIVITY"
-            setPackage("com.samsung.android.lool")
-            putExtra("activity_type", 2)
-        },
-        "vendor",
-    )
+    private fun openSamsungSleeping(context: Context): String? {
+        // Samsung's documented never-sleeping list deep link (One UI 6+).
+        tryStart(
+            context,
+            Intent().apply {
+                action = "com.samsung.android.sm.ACTION_OPEN_CHECKABLE_LISTACTIVITY"
+                setPackage("com.samsung.android.lool")
+                putExtra("activity_type", 2)
+            },
+            "vendor",
+        )?.let { return it }
+        // Older One UI builds expose battery activities directly; try the
+        // common components and the China package before the stock fallback.
+        val components = listOf(
+            AutostartTarget(
+                "com.samsung.android.lool",
+                "com.samsung.android.sm.ui.battery.BatteryActivity",
+            ),
+            AutostartTarget(
+                "com.samsung.android.lool",
+                "com.samsung.android.sm.battery.ui.usage.CheckableAppListActivity",
+            ),
+            AutostartTarget(
+                "com.samsung.android.lool",
+                "com.samsung.android.sm.battery.ui.BatteryActivity",
+            ),
+            AutostartTarget(
+                "com.samsung.android.sm_cn",
+                "com.samsung.android.sm.ui.battery.BatteryActivity",
+            ),
+        )
+        for (target in components) {
+            openComponent(context, target)?.let { return it }
+        }
+        return null
+    }
 
     private fun openOverlaySettings(context: Context): String? =
         tryStart(

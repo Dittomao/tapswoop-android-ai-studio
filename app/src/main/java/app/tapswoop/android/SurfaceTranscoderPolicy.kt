@@ -30,6 +30,14 @@ internal object SurfaceTranscoderPolicy {
     const val HIGH_PROFILE_BITRATE_FACTOR = 1.25
     const val STANDARD_PROFILE_BITRATE_FACTOR = 1.0
 
+    /**
+     * Encoders normally echo the EGL presentation timestamp exactly, but some
+     * budget/vendor drivers round it to their internal timebase. Frames are
+     * written with our own CFR timeline, so a sub-millisecond difference is
+     * harmless while a dropped/reordered frame still exceeds this tolerance.
+     */
+    const val ENCODER_PTS_TOLERANCE_US = 1_000L
+
     /** Hardware failures surface quickly; a CPU encoder may be slower than 30 s per frame. */
     fun stallTimeoutMs(hardware: Boolean): Long = if (hardware) 30_000L else 180_000L
 
@@ -137,7 +145,12 @@ internal object SurfaceTranscoderPolicy {
         profileBitrateFactor: Double,
     ): Int {
         val levelMax = levelMaxBitrate(level, profileBitrateFactor) ?: Int.MAX_VALUE
-        val upper = minOf(rangeMax, levelMax).coerceAtLeast(1)
+        return clampBitrateToRange(requestedBitrate, rangeMin, minOf(rangeMax, levelMax))
+    }
+
+    /** Clamps a bitrate into an encoder's advertised range, ignoring invalid bounds. */
+    fun clampBitrateToRange(requestedBitrate: Int, rangeMin: Int, rangeMax: Int): Int {
+        val upper = rangeMax.coerceAtLeast(1)
         val lower = rangeMin.coerceIn(1, upper)
         return requestedBitrate.coerceIn(lower, upper)
     }

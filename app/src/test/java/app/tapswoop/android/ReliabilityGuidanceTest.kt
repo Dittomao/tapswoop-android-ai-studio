@@ -2,6 +2,7 @@ package app.tapswoop.android
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReliabilityGuidanceTest {
@@ -19,6 +20,10 @@ class ReliabilityGuidanceTest {
             Triple("iQOO", "vivo", Pair("vivo", "vivo")),
             Triple("HUAWEI", "HUAWEI", Pair("huawei", "huawei")),
             Triple("HONOR", "HONOR", Pair("honor", "honor")),
+            Triple("TECNO", "TECNO", Pair("transsion", "transsion")),
+            Triple("Infinix", "Infinix", Pair("transsion", "transsion")),
+            Triple("itel", "itel", Pair("transsion", "transsion")),
+            Triple("Spark", "TRANSSION", Pair("transsion", "transsion")),
             Triple("Pixel", "Google", Pair("other", "other")),
         )
         for ((brand, manufacturer, expected) in cases) {
@@ -83,5 +88,60 @@ class ReliabilityGuidanceTest {
         )
         assertNull(ReliabilityGuidance.autostartTarget("samsung"))
         assertNull(ReliabilityGuidance.autostartTarget("other"))
+    }
+
+    @Test
+    fun exposesResearchedFallbackAutostartTargets() {
+        val oppo = ReliabilityGuidance.autostartTargets("oppo")
+        assertEquals(
+            listOf(
+                ReliabilityGuidance.AutostartTarget(
+                    "com.coloros.safecenter",
+                    "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+                ),
+                ReliabilityGuidance.AutostartTarget(
+                    "com.coloros.safecenter",
+                    "com.coloros.safecenter.startupapp.StartupAppListActivity",
+                ),
+                ReliabilityGuidance.AutostartTarget(
+                    "com.oppo.safe",
+                    "com.oppo.safe.permission.startup.StartupAppListActivity",
+                ),
+                ReliabilityGuidance.AutostartTarget(
+                    "com.oplus.battery",
+                    "com.oplus.startupapp.view.StartupAppListActivity",
+                ),
+            ),
+            oppo,
+        )
+        assertTrue(ReliabilityGuidance.autostartTargets("vivo").any {
+            it == ReliabilityGuidance.AutostartTarget(
+                "com.iqoo.secure",
+                "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager",
+            )
+        })
+        assertTrue(ReliabilityGuidance.autostartTargets("huawei").any {
+            it == ReliabilityGuidance.AutostartTarget(
+                "com.huawei.systemmanager",
+                "com.huawei.systemmanager.optimize.process.ProtectActivity",
+            )
+        })
+        assertEquals(
+            listOf(
+                ReliabilityGuidance.AutostartTarget(
+                    "com.transsion.phonemaster",
+                    "com.cyin.himgr.autostart.AutoStartActivity",
+                ),
+                ReliabilityGuidance.AutostartTarget(
+                    "com.transsion.phonemaster",
+                    "com.transsion.phonemaster.startupmanager.StartupManagerActivity",
+                ),
+            ),
+            ReliabilityGuidance.autostartTargets("transsion"),
+        )
+        assertTrue(ReliabilityGuidance.autostartTargets("oneplus").any {
+            it.packageName == "com.oplus.battery"
+        })
+        assertTrue(ReliabilityGuidance.autostartTargets("samsung").isEmpty())
     }
 }

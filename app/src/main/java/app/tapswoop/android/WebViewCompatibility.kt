@@ -26,9 +26,37 @@ internal object WebViewCompatibilityPolicy {
         "com.google.android.webview.beta",
         "com.google.android.webview.dev",
         "com.google.android.webview.canary",
+        "com.google.android.webview.debug",
         "com.android.chrome",
+        "com.chrome.beta",
+        "com.chrome.dev",
+        "com.chrome.canary",
         "com.android.webview",
     )
+
+    /** Packages whose updates are delivered by the Google Play Store. */
+    private val PLAY_DISTRIBUTED_PROVIDERS = setOf(
+        "com.google.android.webview",
+        "com.google.android.webview.beta",
+        "com.google.android.webview.dev",
+        "com.google.android.webview.canary",
+        "com.android.chrome",
+        "com.chrome.beta",
+        "com.chrome.dev",
+        "com.chrome.canary",
+    )
+
+    /** Where the update screen should send the user for this provider. */
+    enum class UpdateRoute {
+        /** Google Play listing for the provider (or Google WebView when missing). */
+        PLAY_STORE,
+
+        /** Huawei AppGallery, with app info as the fallback. */
+        HUAWEI_APPGALLERY,
+
+        /** Vendor/AOSP WebView with no Play listing: open its app info page. */
+        APP_INFO,
+    }
 
     /**
      * Ordered by severity: COMPATIBLE < BLOCK_WITH_CONTINUE < BLOCK. Keeping
@@ -104,9 +132,30 @@ internal object WebViewCompatibilityPolicy {
             "com.google.android.webview.dev",
             "com.google.android.webview.canary",
             "com.android.chrome",
+            "com.chrome.beta",
+            "com.chrome.dev",
+            "com.chrome.canary",
             -> packageName
             // AOSP WebView has no Play listing; Google's WebView replaces it on
             // Play-certified devices, and the browser page covers the rest.
             else -> "com.google.android.webview"
+        }
+
+    fun isPlayDistributedProvider(packageName: String?): Boolean =
+        packageName != null && packageName in PLAY_DISTRIBUTED_PROVIDERS
+
+    fun updateRouteFor(packageName: String?): UpdateRoute =
+        when {
+            packageName == null -> UpdateRoute.PLAY_STORE
+            isPlayDistributedProvider(packageName) -> UpdateRoute.PLAY_STORE
+            packageName == "com.huawei.webview" -> UpdateRoute.HUAWEI_APPGALLERY
+            else -> UpdateRoute.APP_INFO
+        }
+
+    fun updateButtonLabelFor(packageName: String?): String =
+        when (updateRouteFor(packageName)) {
+            UpdateRoute.PLAY_STORE -> "Update in Google Play"
+            UpdateRoute.HUAWEI_APPGALLERY -> "Update in AppGallery"
+            UpdateRoute.APP_INFO -> "Open WebView app info"
         }
 }
