@@ -155,6 +155,9 @@ helper process carrying the package in its command line, such as
 | `node dev/verify-mixed-append.mjs` | mixed resolution, distinct encoder profile, different audio formats, silence, join timing, tap coordinate fit, and lossless compatible append |
 | `node dev/verify-token.mjs` | project URLs persist without the loopback token and are re-authorized on load |
 | `node dev/verify-rotation.mjs` | Emulator only. Verify dominant portrait capture, fitted taps and zooms across orientation changes. Use `--landscape` for dominant landscape with edge-content checks or `--two-rotations` for two cycles. Checks a maximum video frame gap of 500 ms, H.264 timing, AAC and A/V duration, then restores rotation settings. |
+| `node dev/verify-keep-awake.mjs` | Debug app on emulator/phone: shortens screen timeout to 15 s, starts a take, verifies the HUD overlay `KEEP_SCREEN_ON` flag and `:recording` wake lock, waits 22 s untouched for awake/unlocked capture, stops, checks both release and restores the timeout. |
+| `node dev/verify-reliability-ui.mjs` | Debug app on Home (Tap focus off) and Settings -> Recording: checks the injected Cut Room reliability card/sheet (light/dark, numbered steps, focus, Back/backdrop/Escape), status fields, status-bar section scroll, opens Android App info, fallback copy and invalid target. |
+| `node dev/verify-oplus-workaround.mjs` | OnePlus/OPPO/realme (Nord 5 1302): fresh take with `settings put secure screen_sharing_protection 0` logs `screen share protection switch is off` with no mirror-root secure flag and saves a raw reference MP4; restores the default and verifies `should protected` markers. Writes a debug take/project on the phone. |
 
 `dev/verification/` receives the artifacts; it is not tracked. The latest
 results are summarized in `docs/ANDROID.md` and `PORTING-PLAN.md` §18–19.

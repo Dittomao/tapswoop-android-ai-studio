@@ -1966,6 +1966,13 @@ class NativeBridge(
             JSONObject().put("success", true)
         }
 
+        "openReliabilitySettings" -> {
+            // Brand-aware OEM reliability shortcuts (app details, battery /
+            // autostart pages, overlay access). Play-safe: never requests a
+            // battery-optimization exemption directly or writes secure settings.
+            ReliabilityGuidance.open(appContext, args.optString(0, "app"))
+        }
+
         // --- cursor capture clock -------------------------------------- //
         // Upstream trims telemetry at these boundaries; here the same clock
         // drives both the sidecar times and the video segment offsets.
@@ -2262,6 +2269,7 @@ class NativeBridge(
             put("enabled", status.enabled)
             put("connected", status.connected)
             put("prompted", prompted)
+            ReliabilityGuidance.appendStatus(this, appContext)
         }
     }
 

@@ -62,6 +62,9 @@ const ANDROID_ONLY = new Set([
 	// First local MP4 export Play In-App Review prompt: an Android-only
 	// Play Core flow owned by the native bridge.
 	"requestInAppReview",
+	// Brand-aware OEM battery/autostart/overlay settings shortcuts used by the
+	// Android reliability guide; desktop platforms have no equivalent screens.
+	"openReliabilitySettings",
 ]);
 
 function read(relative) {

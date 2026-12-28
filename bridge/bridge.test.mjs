@@ -568,6 +568,7 @@ test("settings and navigation side effects surface native failures instead of de
 		["openAccessibilityPreferences", []],
 		["openScreenRecordingPreferences", []],
 		["openMediaPermissionPreferences", []],
+		["openReliabilitySettings", ["battery"]],
 		["showRecordingPermissions", []],
 		["openProjectsDirectory", []],
 		["openRecordingsFolder", []],

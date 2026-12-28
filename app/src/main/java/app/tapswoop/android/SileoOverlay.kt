@@ -1265,6 +1265,27 @@ object SileoOverlay {
         }
 
         @JavascriptInterface
+        fun reliabilityInfo(): String {
+            val context = entry.root.context.applicationContext
+            val status = TapFocusUiGrace.smooth(TelemetryClient.status(context))
+            return JSONObject().apply {
+                put("success", true)
+                put("trusted", status.enabled && status.connected)
+                put("enabled", status.enabled)
+                put("connected", status.connected)
+                put("prompted", false)
+                ReliabilityGuidance.appendStatus(this, context)
+            }.toString()
+        }
+
+        @JavascriptInterface
+        fun openReliabilitySettings(target: String) {
+            main.post {
+                ReliabilityGuidance.open(entry.root.context.applicationContext, target)
+            }
+        }
+
+        @JavascriptInterface
         fun microphone(): Boolean =
             SettingsStore(entry.root.context).preferredMicrophoneEnabled(defaultValue = true)
 

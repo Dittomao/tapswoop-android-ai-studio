@@ -182,11 +182,14 @@ builds even though the local signed release works.
 
 ### Store listing
 
-Use `docs/PLAY-LISTING.md` (title, short description, opening copy, 512×512
+Use `docs/PLAY-LISTING.md` (title, short description, opening copy, 512x512
 icon at `docs/branding/play-store-icon-512.png`). **Still to create:**
-1024×500 feature graphic and 2–8 phone screenshots (use real screens from the
-release build; avoid claiming status-bar/notification-shade capture). Do not
-claim system-audio recording or trademark clearance.
+1024x500 feature graphic and 2-8 phone screenshots (use real screens from the
+release build; avoid claiming status-bar/notification-shade capture). On
+OnePlus/OPPO/realme, Screen sharing protection hides SystemUI from third-party
+recorders; the app explains the setting and privacy trade-off in the
+reliability guide and does not claim a bypass. Do not claim system-audio
+recording or trademark clearance.
 
 ### App access
 
@@ -455,3 +458,22 @@ wallpapers at 7 aspect ratios (56/56 exports, no bars).
 7. If this is a new personal developer account, check Play Console for the
    closed-testing requirement (currently 12 testers for 14 days) before
    production access.
+
+
+## Device compatibility pass (2026-12-28)
+
+Hardening for varied Android devices (branch `feat/device-compatibility`):
+optional camera/microphone hardware features; WebView compatibility gate with
+a Cut Room update screen; screen kept awake during recording (HUD overlay
+`FLAG_KEEP_SCREEN_ON` + bounded service wake-lock fallback); budget-device
+export fallback (MediaCodec encoder ranking across hardware/software/profiles/
+modes, clamped bitrates, 30 fps HD Balanced Android retry, software webcam
+decoders); OEM reliability guidance (`ReliabilityGuidance.kt` + injected Cut
+Room Settings/Home card and sheet with Play-safe app/battery/autostart/overlay
+shortcuts; no `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`); and honest OnePlus/OPPO/
+realme Screen sharing protection notice (the user-controlled toggle-off
+workaround was verified on `CPH2707_16.0.5.1302(EX01)`, see
+`docs/ONEPLUS-SYSTEMUI-REPRO.md`). Device evidence is recorded in
+`docs/ANDROID.md` ("Device compatibility pass"). Final release artifacts for
+this pass: update the hashes in "Release artifact to upload" after the signed
+build completes.

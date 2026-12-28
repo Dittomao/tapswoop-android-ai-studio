@@ -394,6 +394,9 @@
 			return { success: true, microphone: "not-determined", camera: "denied" };
 		},
 		openMediaPermissionPreferences: ok,
+		openReliabilitySettings: function () {
+			return { success: false, opened: "failed" };
+		},
 		getScreenRecordingPermissionStatus: function () {
 			return { success: true, status: "granted" };
 		},
@@ -754,6 +757,7 @@
 		 * `{success:true}` (or undefined) without doing anything: a real
 		 * native failure must surface, not be reported as done */
 		openMediaPermissionPreferences: true,
+		openReliabilitySettings: true,
 		openAccessibilityPreferences: true,
 		openScreenRecordingPreferences: true,
 		showRecordingPermissions: true,
@@ -887,7 +891,7 @@
 	"openAccessibilityPreferences", "openAudioFilePicker", "openExportStream",
 	"openExternalUrl", "openLoadingRecordingEditor", "openMediaPermissionPreferences",
 	"openProjectFileAtPath", "openProjectsDirectory", "openRecordingFileStream",
-	"openRecordingsFolder", "openScreenRecordingPreferences", "openSourceSelector",
+	"openRecordingsFolder", "openReliabilitySettings", "openScreenRecordingPreferences", "openSourceSelector",
 	"openVideoFilePicker", "openWhisperExecutablePicker", "openWhisperModelPicker",
 	"optimizeGif", "pauseCursorCapture", "pauseNativeScreenRecording",
 	"pickCaptureTarget", "previewUpdateToast", "probeNativeVideoMetadata",

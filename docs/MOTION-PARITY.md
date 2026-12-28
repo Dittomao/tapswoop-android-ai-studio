@@ -785,8 +785,11 @@ in 56 frames sampled at 5 fps. Two new TapSwoop raw MP4s (1080×2378) had a
 near-black top strip in all 76 and 41 sampled frames, with a near-black
 central region in 36 and 20 respectively. The top check uses the top 4.2%
 of the frame; the central check excludes the top and bottom 15%. The
-global Android screen-share-protection override was off when read; no
-privacy settings were changed during analysis. This proves the UI is
+AOSP `Settings.Global.disable_screen_share_protections_for_apps_and_notifications`
+override was `0` (AOSP protections enabled) when read; it is separate from the
+Oplus `Settings.Secure.screen_sharing_protection` switch (unset = default 1 =
+on), which the Oplus controller actually reads. No privacy settings were
+changed during that analysis. This proves the UI is
 recordable by at least one Play-installed app on this build, not why the
 two recorders differ. The clips used different content and resolutions,
 and the apps target different SDKs (TapSwoop 35, XRecorder 36).
@@ -916,6 +919,18 @@ For a take that needs SystemUI today, verify the built-in recorder's clip shows
 the desired UI before importing it. It will not have TapSwoop tap telemetry;
 zooms must be placed manually. Trimming, freezing or cropping does not restore
 SystemUI and is not a capture fix.
+
+**Oplus toggle-off workaround verified (2026-12-28):** On
+`CPH2707_16.0.5.1302(EX01)`, setting
+`Settings.Secure.screen_sharing_protection` to `0` before a fresh capture
+logged `ScreenProtectionController: screen share protection switch is off`
+with no mirror-root secure flag, and the raw take showed live status icons
+and a fully visible notification shade. Restoring the unset default reproduced
+`needScreenShareProtection: ... should protected` +
+`Setting secure flags on mirrorRoot surface` and the blackout. Details:
+[ONEPLUS-SYSTEMUI-REPRO.md](ONEPLUS-SYSTEMUI-REPRO.md#2026-12-28-follow-up-firmware-1302-and-screen-sharing-protection).
+TapSwoop's reliability guide explains the setting and privacy trade-off; the
+app does not claim a bypass.
 
 ### Multi-app telemetry and reference timing parity check (2026-11-27)
 

@@ -899,3 +899,48 @@ top.
   Preview uses `bg-cover bg-center` and export uses the shared cover helpers;
   56 export checks (8 wallpapers x 7 aspect ratios) confirmed no bars. See
   `docs/WALLPAPERS.md`.
+
+
+## Device compatibility pass (2026-12-28, branch `feat/device-compatibility`)
+
+Local commits on `feat/device-compatibility` (not pushed): optional camera/mic
+hardware features (`26c3777`), keep screen awake during recording (`bfb205f`),
+WebView compatibility gate with native Cut Room update screen (`cfa847c`),
+export encoder fallback + Android 30 fps/HD Balanced retry (`d8903bc`), and
+OEM reliability guidance / Oplus status-bar notice. Details and evidence are in
+`docs/ANDROID.md` ("Device compatibility pass") and
+`docs/ONEPLUS-SYSTEMUI-REPRO.md`.
+
+- **Don't full-rebuild the packaged renderer for small UI additions.**
+  `node scripts/build-renderer.mjs` (Vite) produces different minified symbols
+  and loses packaged-only custom UI; the old `update-exporter.mjs` exact-string
+  patches fail on a fresh bundle. The OEM reliability UI/status-bar notice is
+  therefore injected by `bridge/android.js` (host adapter DOM, Cut Room CSS)
+  using `window.electronAPI` and native `ReliabilityGuidance.kt`;
+  `node scripts/build-renderer.mjs --bridge-only` updates the packaged
+  bridge-host copies. `scripts/update-exporter.mjs` keep its committed-bundle
+  patches; `--check` must stay green.
+- **OEM guidance:** `ReliabilityGuidance.kt` maps brands to family/profile and
+  appends status fields to `getAccessibilityPermissionStatus`; new Android-only
+  bridge method `openReliabilitySettings(target)` is listed in
+  `bridge/bridge.js`, `bridge.test.mjs`, and `scripts/check-parity.mjs`
+  `ANDROID_ONLY`. Never add `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` or write
+  secure settings.
+- **Oplus status bar:** `Settings.Secure.screen_sharing_protection` (missing =
+  default 1 = on) controls the OxygenOS/ColorOS/realme UI blackout; setting 0
+  before a fresh capture restores SystemUI on `CPH2707_16.0.5.1302(EX01)`
+  (verified raw take + logcat). The app explains the setting/privacy tradeoff
+  and does not claim a bypass. AOSP's `Settings.Global.disable_screen_share_protections_for_apps_and_notifications`
+  is a separate toggle the Oplus controller ignores.
+- **Export:** `SurfaceTranscoderPolicy` ranks hardware/software/profile/mode/
+  bitrate; `useExportDimensions.ts` + `runMp4Export.ts` (and their
+  `update-exporter.mjs` patches) skip the WebCodecs veto with a surface host and
+  retry once on Android at 30 fps HD Balanced. `modernExportRecovery.ts` no
+  longer selects `forceSoftwareEncoding` on Android when the surface host
+  exists.
+- **New device verifiers:** `node dev/verify-keep-awake.mjs`,
+  `node dev/verify-reliability-ui.mjs`, `node dev/verify-oplus-workaround.mjs`
+  (see `docs/COMMANDS.md`). `dev/verification/` remains ignored.
+- **Phone state:** debug package overlay appop was temporarily granted for the
+  HUD test and restored to default at cleanup; screen timeout restored to
+  1,800,000 ms; `screen_sharing_protection` restored to unset/default on/off.

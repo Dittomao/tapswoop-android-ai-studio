@@ -633,7 +633,12 @@ most every 100 ms. Export diagnostics include the audio processing time.
   and consent flow before submission.
 - Play distribution does not grant additional capture privileges. Do not
   advertise status-bar or notification-shade support until validated on devices
-  with privacy settings unchanged. See the [Nord 5 comparison procedure](../docs/MOTION-PARITY.md#next-systemui-capture-check).
+  with privacy settings unchanged. On OnePlus/OPPO/realme, OxygenOS/ColorOS/
+  realme UI hide SystemUI from third-party recorders while the user's Screen
+  sharing protection setting is on; TapSwoop explains the setting and its
+  privacy trade-off in the reliability guide and does not claim a bypass. See
+  the [Nord 5 comparison procedure](../docs/MOTION-PARITY.md#next-systemui-capture-check)
+  and [the 1302 firmware follow-up](ONEPLUS-SYSTEMUI-REPRO.md#2026-12-28-follow-up-firmware-1302-and-screen-sharing-protection).
 
 ## Verification
 
@@ -1885,3 +1890,67 @@ the recent-login Google picker waits for the user.
   - Restored accessibility settings afterwards
     (`enabled_accessibility_services=null`, `accessibility_enabled=0`) and
     deleted the test projects/recordings. No application code changed.
+
+
+## Device compatibility pass (2026-12-28)
+
+Pre-release hardening for varied Android devices; all changes are on
+`feat/device-compatibility`.
+
+- **Optional hardware:** `AndroidManifest.xml` marks `android.hardware.camera`
+  and `android.hardware.microphone` as `required="false"` so phones/tablets
+  without either sensor can still install; microphone-off/camera-off fallbacks
+  already ship.
+- **WebView compatibility gate:** `WebViewCompatibility.kt` requires Chromium
+  111+ for Cut Room CSS (`color-mix()`), blocks below 94 (no WebCodecs), offers
+  block-with-continue for 94-110, and probes unknown vendors; the native Cut
+  Room `WebViewUpdateScreen` opens the Play Store directly. Verified on the
+  Nord 5 in light/dark, block/continue/probe debug extras and recheck on resume
+  (`WebViewCompatibilityPolicyTest` 9/9).
+- **Screen awake during recording:** the recording HUD overlay window sets
+  `FLAG_KEEP_SCREEN_ON` (+ `keepScreenOn` on its root), with a bounded
+  `SCREEN_BRIGHT_WAKE_LOCK` fallback in `ScreenCaptureService` for the
+  no-overlay/HUD-hidden path. Verified on the Nord 5 (`CPH2707_16.0.5.1302`) by
+  setting screen timeout to 15 s and starting a real take: the overlay window
+  had `fl=...KEEP_SCREEN_ON` and the `app.tapswoop.android.debug:recording`
+  wake lock was held; 22 s untouched left `mWakefulness=Awake`,
+  `mDreamingLockscreen=false` and capture active. Stopping wrote a 56.5 s,
+  25.6 MB 872x1920 H.264 take, released the projection and wake lock, cleared
+  the HUD window flag, and the original 1,800,000 ms timeout was restored.
+- **Budget-device export fallback:** `SurfaceTranscoderPolicy` ranks MediaCodec
+  encoders across hardware/software, any advertised profile (High -> Main ->
+  Baseline), VBR/CBR, and clamps bitrate to encoder/level limits; Android
+  exports now skip the WebCodecs capability veto when the surface host exists,
+  and after an early encoder/init failure retry once at 30 fps HD Balanced
+  (60->30 fps, HD tier, Quality->Balanced) instead of the dead-end
+  `forceSoftwareEncoding` WebCodecs route. Software webcam decoders and
+  longer software stall timeouts (180 s) cover slow CPU fallbacks; native
+  parallel chunking stays hardware-only. Verified: `SurfaceTranscoderPolicyTest`
+  (including new level/clamp/ranking cases), renderer export/recovery tests
+  (`androidExportFallback`, `runMp4Export.recovery`, `modernExportRecovery`,
+  `exportDimensions` 111/111, `tsc` clean), Chrome packaged-exporter run
+  (`node dev/verify-export-frames.mjs` and `--surface-fallback`), and a live
+  Nord 5 export (`node dev/verify-audio-export.mjs --phone --motion`:
+  H.264 864x1920 60/1 fps, 240 frames, AAC, `OMX.qcom.video.encoder.avc`).
+- **OEM reliability guidance:** `ReliabilityGuidance.kt` detects the brand
+  family/profile and appends `brand`, `manufacturer`, `reliabilityFamily`,
+  `guidanceProfile`, `batteryIgnored`, `overlayAllowed`, `powerSaverOn` (and
+  `screenSharingProtected` on Oplus) to the permission status payload;
+  `openReliabilitySettings(target)` opens Play-safe app details, battery
+  optimization, overlay, Samsung never-sleeping, or best-effort vendor
+  autostart screens with stock fallbacks (no `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`,
+  no secure-setting writes). The Cut Room-themed guidance is injected by
+  `bridge/android.js` (keeping the packaged React bundle intact): a
+  "Keep recording reliable" card in Settings -> Recording, a link in Home's
+  Tap-focus alert/active row, and a brand-step sheet with actions, power-saver
+  warning, overlay prompt, failure fallback copy, Back/backdrop/Escape close,
+  and focus restore. Verified on the Nord 5: status payload (oplus/oneplus),
+  all sheet paths, `openReliabilitySettings("app")` -> Android App info,
+  `battery`/`autostart`/`overlay` responses, invalid-target failure, fallback
+  copy rendering, and simulated Xiaomi + power-saver/overlay-denied states;
+  light/dark screenshots are local `dev/verification/reliability-*.png`.
+- **Oplus status-bar notice:** the Settings card and sheet show the OnePlus/
+  OPPO/realme Screen sharing protection explanation and privacy trade-off when
+  the device is in the Oplus family; the toggle-off workaround was verified on
+  `CPH2707_16.0.5.1302(EX01)` (see
+  [ONEPLUS-SYSTEMUI-REPRO.md](ONEPLUS-SYSTEMUI-REPRO.md#2026-12-28-follow-up-firmware-1302-and-screen-sharing-protection)).

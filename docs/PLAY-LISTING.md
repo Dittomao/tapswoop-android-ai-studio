@@ -27,3 +27,10 @@ approval, system audio recording, or notification-shade capture. The Android
 launcher label is **TapSwoop** and the production application ID is
 `app.tapswoop.android`. Project formats are unchanged.
 See [Google Play metadata requirements](https://support.google.com/googleplay/android-developer/answer/9898842).
+
+**OEM capture note (screenshots/copy):** On OnePlus/OPPO/realme,
+OxygenOS/ColorOS/realme UI have a `Screen sharing protection` setting that
+hides the status bar, notification panel and marked sensitive apps from
+third-party screen recorders. TapSwoop cannot bypass it; Settings -> Recording
+-> Keep recording reliable explains the setting and privacy trade-off. Do not
+promise status-bar or notification-shade capture in listing copy or screenshots.
