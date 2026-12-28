@@ -22,9 +22,17 @@
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Microphone is optional: screen capture still works video-only when the
+         device has no microphone or the user denies RECORD_AUDIO. Declare the
+         permission-implied feature explicitly as optional so Play does not
+         filter mic-less tablets/Chromebooks. -->
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- Front-camera bubble: optional, asked for only when the user turns the
-         camera overlay on in the recorder setup. -->
+         camera overlay on in the recorder setup. CAMERA permission implies
+         android.hardware.camera as required unless that exact feature is also
+         declared optional. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
