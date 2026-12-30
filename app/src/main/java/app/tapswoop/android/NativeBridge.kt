@@ -1153,6 +1153,7 @@ class NativeBridge(
         "saveProjectFile" -> {
             val data = args.optJSONObject(0) ?: JSONObject()
             val existingPath = args.optString(2, "").takeIf { it.isNotEmpty() }
+            val manualSave = args.optBoolean(4, false)
             val result = projects.save(
                 data = data,
                 suggestedName = args.optString(1, "").takeIf { it.isNotEmpty() },
@@ -1161,10 +1162,13 @@ class NativeBridge(
             )
             if (result.optBoolean("success")) {
                 val stats = AppAnalytics.projectStatsFromDocument(data)
-                if (existingPath.isNullOrBlank()) {
-                    AppAnalytics.recordProjectCreated(appContext, projects.libraryCount(), stats)
-                } else {
-                    AppAnalytics.recordProjectSaved(appContext, projects.libraryCount(), stats)
+                val projectCount = projects.libraryCount()
+                val created = existingPath.isNullOrBlank()
+                if (created) {
+                    AppAnalytics.recordProjectCreated(appContext, projectCount, stats)
+                }
+                if (AppAnalytics.shouldRecordProjectSaved(created, manualSave)) {
+                    AppAnalytics.recordProjectSaved(appContext, projectCount, stats)
                 }
             }
             result
@@ -1181,10 +1185,12 @@ class NativeBridge(
             )
             if (result.optBoolean("success")) {
                 val stats = AppAnalytics.projectStatsFromDocument(data)
+                val projectCount = projects.libraryCount()
                 if (mode == "rename") {
-                    AppAnalytics.recordProjectSaved(appContext, projects.libraryCount(), stats)
+                    AppAnalytics.recordProjectSaved(appContext, projectCount, stats)
                 } else {
-                    AppAnalytics.recordProjectCreated(appContext, projects.libraryCount(), stats)
+                    AppAnalytics.recordProjectCreated(appContext, projectCount, stats)
+                    AppAnalytics.recordProjectSaved(appContext, projectCount, stats)
                 }
             }
             result
@@ -1198,7 +1204,9 @@ class NativeBridge(
             )
             if (result.optBoolean("success")) {
                 val stats = AppAnalytics.projectStatsFromDocument(data)
-                AppAnalytics.recordProjectCreated(appContext, projects.libraryCount(), stats)
+                val projectCount = projects.libraryCount()
+                AppAnalytics.recordProjectCreated(appContext, projectCount, stats)
+                AppAnalytics.recordProjectSaved(appContext, projectCount, stats)
             }
             result
         }

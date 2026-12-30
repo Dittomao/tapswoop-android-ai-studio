@@ -2079,3 +2079,49 @@ patch reverse-check OK, `apksigner` v2 upload cert verified,
 `0510ACB833AF874C846869FFCAB5AFAE97D36B462FA02190D190C8C0A6D603CB`;
 `app-release.apk` `26,034,388` B SHA-256
 `B636E5250B906C9470B77E503BA2DCF8903715FE773210BA0058D72884C4B70A`.
+
+## Project save analytics fix (2026-12-30)
+
+Investigated a GA4 report showing `project_saved` = 11,291 events ("11k
+projects"). GA4 Explore (Dec 2-29) confirmed 11,291 `project_saved` events
+from 13 active users out of 13,393 total events and 27 active users; 11,115 of
+the saves (98.4%) were on Dec 26, 2026 alone. On that day `sdk_gphone64_x86_64`
+(emulator) generated hourly bursts of 5,541, 4,157, 1,044, 245 and 40 events
+(at least 11,027), while the Nord 5 (`CPH2707`) generated only 52;
+`project_created` was 143 events. Root cause: the renderer autosaves every
+300 ms while there are unsaved changes ([`projectAutosave.ts`](../tapswoop-upstream/src/components/video-editor/project/projectAutosave.ts))
+and every successful save of an existing project called
+`AppAnalytics.recordProjectSaved`. A dirty project left open in the emulator
+test sessions therefore logged ~1.2-1.5 saves per second.
+
+- `useProjectSaveActions.ts`: `SaveProjectOptions.manual`; `saveProjectFile`
+  receives `options?.manual === true` as a 5th argument; only
+  `handleSaveProject` (explicit Save button/menu) passes `{ manual: true }`.
+  Silent autosave and automatic background saves (opening the project browser,
+  save-before-close, source replacement) leave `manual` unset.
+- `electron/preload.ts` + `electron/electron-env.d.ts`: optional 5th boolean
+  (`_manual` / `manual`) on `saveProjectFile`; desktop ignores it.
+  Packaged `EditorWindow-lqCsgZNy.js` patched by `scripts/update-exporter.mjs`
+  (`saveProjectFile(...,t?.manual===!0)` and
+  `handleSaveProject` `G(!1,{manual:!0})`); idempotent `--check` passes.
+- `NativeBridge.kt`: `saveProjectFile` reads `args.optBoolean(4, false)`;
+  creation via `saveProjectFile` blank path, `createProjectFile`, or Save As
+  copy logs `project_created` and `project_saved`; rename logs
+  `project_saved`; existing-project saves log `project_saved` only when
+  `manualSave` is true (plus `AppAnalytics.shouldRecordProjectSaved(created,
+  manualSave)` helper, unit-tested). Net: `project_saved` counts created
+  projects and explicit manual saves, not 300 ms autosave ticks.
+- Verification (2026-12-30): GA4 Explore data checked (temporary explorations
+  removed); bridge `53/53`; strict parity `137/208` (0 drift); focused Vitest
+  `178/178` including `useProjectSaveActions.test.ts`; `tsc --noEmit` clean;
+  JVM `434/434`; lint `0` errors / `69` warnings; `update-exporter.mjs
+  --check` OK; patch reverse-check OK; `apksigner` v2 upload cert verified;
+  `zipalign -c -P 16` OK. Signed AAB `22,432,697` B SHA-256
+  `31CAB08AC8D911CDD215681AE940E6230F499E55BED56654003FF2CFF5B5BE92`;
+  APK `26,034,404` B SHA-256
+  `D40792FA97C7EF523BF03CBE16BC03F0838502AA869071C8539FF91C62245504`.
+  After reconnect, the new signed release APK was installed over the existing
+  install on the Nord 5 (`b4ba93a8`): cold dark Home, user's 1 project
+  (`20261228-230147-836759`, Exported, 0:27) intact, Tap focus on, overlay
+  allow, display override `1080x2378@480`, timeout `1800000`,
+  `screen_sharing_protection` unset, gallery untouched.

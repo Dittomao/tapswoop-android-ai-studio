@@ -1019,3 +1019,37 @@ OEM reliability guidance / Oplus status-bar notice. Details and evidence are in
   user's 0:27 project intact, Tap focus on, overlay allow, display override
   `1080x2378@480`, timeout `1800000`, `screen_sharing_protection` unset;
   gallery untouched.
+
+## Project save analytics fix (2026-12-30)
+
+- GA4 Explore (Dec 2-29) showed `project_saved` = 11,291 events from 13 active
+  users, but 11,115 (98.4%) were on Dec 26 alone, mostly from the Android
+  emulator (`sdk_gphone64_x86_64`; hourly bursts of 5,541, 4,157, 1,044, 245,
+  40) and only 52 from the Nord 5 (`CPH2707`). The count was real events, not
+  projects: the editor autosaves every 300 ms while dirty and every successful
+  save logged `project_saved`. `project_created` was 143 events.
+- Fix: renderer `useProjectSaveActions` now passes a `manual` flag; only
+  explicit `handleSaveProject` (Save button/menu) sends `manual=true`.
+  `saveProjectFile` accepts an optional 5th boolean in `electron/preload.ts`
+  and `electron/electron-env.d.ts`; the packaged `EditorWindow-lqCsgZNy.js` is
+  patched by `scripts/update-exporter.mjs` with the same two changes.
+- `NativeBridge` reads arg 4 (`manualSave`); `AppAnalytics.shouldRecordProjectSaved(
+  created, manualSave)` returns `created || manualSave`. Project creation
+  (first save, editor first-save autosave, Save As copy, import) logs
+  `project_created` + `project_saved`; rename logs `project_saved`; silent
+  300 ms autosave and automatic background saves (open library, close, source
+  replace) of an existing project log nothing. Net: `project_saved` counts
+  created projects and explicit user saves, not autosave ticks.
+- Verified: bridge `53/53`, strict parity `137/208` (0 drift), focused Vitest
+  `178/178` (8 files: 7 gate files + `useProjectSaveActions.test.ts`),
+  `tsc --noEmit` clean, JVM `434/434`, lint `0` errors / `69` warnings,
+  `update-exporter.mjs --check` OK, patch reverse-check OK, `apksigner` v2
+  upload cert verified, `zipalign -c -P 16` OK. AAB `22,432,697` B SHA-256
+  `31CAB08AC8D911CDD215681AE940E6230F499E55BED56654003FF2CFF5B5BE92`; APK
+  `26,034,404` B SHA-256
+  `D40792FA97C7EF523BF03CBE16BC03F0838502AA869071C8539FF91C62245504`.
+- Installed the new signed release APK on the Nord 5 (`b4ba93a8`) after the
+  phone reconnected: cold Home in dark mode, user's 1 project
+  (`20261228-230147-836759`, Exported, 0:27) intact, Tap focus on, overlay
+  allow, display override `1080x2378@480`, timeout `1800000`,
+  `screen_sharing_protection` unset, gallery untouched.

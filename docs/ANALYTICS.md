@@ -71,8 +71,8 @@ reset on ISO week / calendar month boundaries.
 
 | Event | Trigger | Parameters |
 |---|---|---|
-| `project_created` | New save, Save As copy, import | `project_count`, `clip_count`, `zoom_count`, `annotation_count`, `caption_count`, `audio_region_count`, `duration_sec` |
-| `project_saved` | Save of an existing project (including autosave) | same as `project_created` |
+| `project_created` | New project creation: first save, Save As copy, import, or an editor autosave that creates a new project | `project_count`, `clip_count`, `zoom_count`, `annotation_count`, `caption_count`, `audio_region_count`, `duration_sec` |
+| `project_saved` | Project creation (first save) or an explicit user save/rename; silent 300 ms autosaves and automatic background saves (opening the library, closing, source changes) are excluded | same as `project_created` |
 | `project_opened` | `loadProjectFile` / `openProjectFileAtPath` of an explicit project | `project_count`, `clip_count`, `zoom_count`, `annotation_count`, `caption_count`, `duration_sec` |
 | `project_deleted` | `trashProjectFiles` removes at least one project | `removed_count`, `project_count` |
 | `recording_appended` | `importRecording` joins a clip into the timeline | `duration_sec` |
@@ -80,6 +80,7 @@ reset on ISO week / calendar month boundaries.
 | `auto_captions_completed` / `auto_captions_failed` | Caption generation ends | existing (`model_id`, `audio_source`, `processing_ms`, `cue_count` / `category`, ...) |
 | `feature_used` | Editor tool clicks (renderer) | existing |
 
+Project save metric contract (2026-12-30): the renderer autosave tick (300 ms while dirty) and automatic background saves pass `manual=false` to `saveProjectFile`; only `handleSaveProject` (explicit Save button/menu) passes `manual=true`. `NativeBridge` logs `project_saved` only when a project is created or `manual=true`, so a project left open with autosave no longer inflates this event count. Project creation still logs both `project_created` and `project_saved`; Save As copy logs both; rename logs `project_saved`.
 ### Recording funnel
 
 | Event | Trigger | Parameters |

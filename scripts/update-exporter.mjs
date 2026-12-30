@@ -319,6 +319,19 @@ editor = replaceOnce(
 	'captionSidecar:s,exportMeta:{width:ee,height:te,frame_rate:O,encoding_mode:String(_||""),pipeline_model:String(le||""),elapsed_ms:de||0,',
 	'captionSidecar:s,exportMeta:{width:ee,height:te,frame_rate:tsRate,encoding_mode:String(_||""),pipeline_model:String(le||""),elapsed_ms:de||0,',
 );
+// Log project_saved only for explicit user saves and project creation. Silent
+// autosave ticks every 300 ms while dirty, so passing manual=false here keeps
+// the GA4 event count from being inflated by automatic saves.
+editor = replaceOnce(
+	editor,
+	"const g=m?await window.electronAPI.saveProjectFile(c,d,m,p):await window.electronAPI.createProjectFile(c,p);",
+	"const g=m?await window.electronAPI.saveProjectFile(c,d,m,p,t?.manual===!0):await window.electronAPI.createProjectFile(c,p);",
+);
+editor = replaceOnce(
+	editor,
+	"Y=e.useCallback(()=>G(!1),[G])",
+	"Y=e.useCallback(()=>G(!1,{manual:!0}),[G])",
+);
 // A forceSoftwareEncoding recovery disables the Android surface exporter and
 // asks WebCodecs for a software H.264 encoder that most Android WebViews do
 // not ship. Skip that dead end when the surface host exists; the device

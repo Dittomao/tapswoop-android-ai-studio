@@ -281,7 +281,7 @@ index a67499d..88b5cdb 100644
  	encrypt: (value: string) => Buffer;
  	decrypt: (value: Buffer) => string;
 diff --git a/electron/electron-env.d.ts b/electron/electron-env.d.ts
-index 0f4b05d..5ee43bb 100644
+index 0f4b05d..25fff31 100644
 --- a/electron/electron-env.d.ts
 +++ b/electron/electron-env.d.ts
 @@ -327,6 +327,7 @@ interface Window {
@@ -310,7 +310,15 @@ index 0f4b05d..5ee43bb 100644
  			prompted: boolean;
  			error?: string;
  		}>;
-@@ -1313,6 +1319,7 @@ interface Window {
+@@ -992,6 +998,7 @@ interface Window {
+ 			suggestedName?: string,
+ 			existingProjectPath?: string,
+ 			thumbnailDataUrl?: string | null,
++			manual?: boolean,
+ 		) => Promise<{
+ 			success: boolean;
+ 			path?: string;
+@@ -1313,6 +1320,7 @@ interface Window {
  			systemAudioEnabled: boolean;
  			webcamEnabled: boolean;
  			webcamDeviceId?: string;
@@ -318,7 +326,7 @@ index 0f4b05d..5ee43bb 100644
  		}>;
  		getRecordingAudioLabConfig: () => Promise<{
  			browserMicrophoneProfile: string;
-@@ -1324,6 +1331,7 @@ interface Window {
+@@ -1324,6 +1332,7 @@ interface Window {
  			systemAudioEnabled?: boolean;
  			webcamEnabled?: boolean;
  			webcamDeviceId?: string;
@@ -370,10 +378,18 @@ index 26eced1..09f5529 100644
  
  export function createRecordingPreferencesStore(filePath: string) {
 diff --git a/electron/preload.ts b/electron/preload.ts
-index 2100858..dd6dbca 100644
+index 2100858..e12a0e0 100644
 --- a/electron/preload.ts
 +++ b/electron/preload.ts
-@@ -1320,6 +1320,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
+@@ -992,6 +992,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
+ 		suggestedName?: string,
+ 		existingProjectPath?: string,
+ 		thumbnailDataUrl?: string | null,
++		_manual?: boolean,
+ 	) => {
+ 		return ipcRenderer.invoke(
+ 			"save-project-file",
+@@ -1320,6 +1321,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
  		systemAudioEnabled?: boolean;
  		webcamEnabled?: boolean;
  		webcamDeviceId?: string;
@@ -161120,7 +161136,7 @@ index 8daff1d..7e0ac2b 100644
  	const handleRenameLibraryProject = useCallback(
  		async (path: string, name: string) => {
 diff --git a/src/components/video-editor/project/useProjectSaveActions.test.ts b/src/components/video-editor/project/useProjectSaveActions.test.ts
-index 46e4b86..86b4ee2 100644
+index 46e4b86..ddb3f80 100644
 --- a/src/components/video-editor/project/useProjectSaveActions.test.ts
 +++ b/src/components/video-editor/project/useProjectSaveActions.test.ts
 @@ -37,7 +37,7 @@ const setters = { setCurrentProjectPath: vi.fn(), setLastSavedSnapshot: vi.fn()
@@ -161250,7 +161266,7 @@ index 46e4b86..86b4ee2 100644
  		projectId: "copy-id",
  	});
  	const a = render(undefined, undefined, undefined, {
-@@ -298,3 +298,59 @@ it("does not overwrite a newly saved copy with queued original-project metadata"
+@@ -298,3 +298,74 @@ it("does not overwrite a newly saved copy with queued original-project metadata"
  		expect.objectContaining({ projectId: "copy-id" }),
  	);
  });
@@ -161292,6 +161308,21 @@ index 46e4b86..86b4ee2 100644
 +	expect(bridge.createProjectFile).not.toHaveBeenCalled();
 +});
 +
++it("flags only explicit Save actions as manual for analytics", async () => {
++	bridge.saveProjectFile.mockResolvedValue({
++		success: true,
++		path: "/projects/A.tapswoop",
++		projectId: "A",
++	});
++	const actions = render();
++	await actions.saveProject(false, options);
++	expect(bridge.saveProjectFile.mock.calls[0][4]).toBe(false);
++	await actions.saveProject(false, { remountPreviewAfterSave: false });
++	expect(bridge.saveProjectFile.mock.calls[1][4]).toBe(false);
++	await actions.handleSaveProject();
++	expect(bridge.saveProjectFile.mock.calls[2][4]).toBe(true);
++});
++
 +it("runs work queued behind saves only after the in-flight save settles", async () => {
 +	const disk = deferred<{ success: boolean; path: string; projectId: string }>();
 +	bridge.saveProjectFile.mockReturnValue(disk.promise);
@@ -161311,10 +161342,18 @@ index 46e4b86..86b4ee2 100644
 +	expect(order).toEqual(["after-save"]);
 +});
 diff --git a/src/components/video-editor/project/useProjectSaveActions.ts b/src/components/video-editor/project/useProjectSaveActions.ts
-index 7cc1c0a..e1de10e 100644
+index 7cc1c0a..069ac80 100644
 --- a/src/components/video-editor/project/useProjectSaveActions.ts
 +++ b/src/components/video-editor/project/useProjectSaveActions.ts
-@@ -52,6 +52,8 @@ export function useProjectSaveActions({
+@@ -10,6 +10,7 @@ import { startProjectAutosave } from "./projectAutosave";
+ 
+ type SaveProjectOptions = {
+ 	silent?: boolean;
++	manual?: boolean;
+ 	remountPreviewAfterSave?: boolean;
+ 	refreshLibraryAfterSave?: boolean;
+ 	captureThumbnail?: boolean;
+@@ -52,6 +53,8 @@ export function useProjectSaveActions({
  		projectSaveDialogDraft,
  		projectNameDraft,
  		setCurrentProjectPath,
@@ -161323,7 +161362,7 @@ index 7cc1c0a..e1de10e 100644
  		setLastSavedSnapshot,
  		setIsSavingProjectDialog,
  		setProjectNameDraft,
-@@ -64,6 +66,7 @@ export function useProjectSaveActions({
+@@ -64,6 +67,7 @@ export function useProjectSaveActions({
  	const activeSourceRef = useRef(currentSourcePath);
  	const activeProjectIdRef = useRef(lastSavedSnapshot?.projectId ?? null);
  	const sessionVersionRef = useRef(0);
@@ -161331,7 +161370,7 @@ index 7cc1c0a..e1de10e 100644
  	const saveErrorRef = useRef<string | null>(null);
  	const reportSaveError = useCallback(
  		(message: string, description?: string, silent?: boolean) => {
-@@ -84,19 +87,49 @@ export function useProjectSaveActions({
+@@ -84,19 +88,49 @@ export function useProjectSaveActions({
  			activeSourceRef.current !== currentSourcePath ||
  			activeProjectIdRef.current !== projectId ||
  			(project.loading && !wasLoadingRef.current)
@@ -161383,7 +161422,7 @@ index 7cc1c0a..e1de10e 100644
  
  	const saveProject = useCallback(
  		async (forceSaveAs: boolean, options?: SaveProjectOptions) => {
-@@ -116,6 +149,16 @@ export function useProjectSaveActions({
+@@ -116,6 +150,16 @@ export function useProjectSaveActions({
  						toast.error(translate("notifications.noVideo", "No video loaded"));
  					return false;
  				}
@@ -161400,7 +161439,15 @@ index 7cc1c0a..e1de10e 100644
  
  				const captureThumbnail = options?.captureThumbnail ?? true;
  				const refreshLibrary = options?.refreshLibraryAfterSave ?? true;
-@@ -187,6 +230,12 @@ export function useProjectSaveActions({
+@@ -149,6 +193,7 @@ export function useProjectSaveActions({
+ 								fileNameBase,
+ 								targetPath,
+ 								thumbnail,
++								options?.manual === true,
+ 							);
+ 					if (sessionVersionRef.current !== sessionVersion)
+ 						return Boolean(result.success);
+@@ -187,6 +232,12 @@ export function useProjectSaveActions({
  						activePathRef.current = result.path;
  						setCurrentProjectPath(result.path);
  					}
@@ -161413,7 +161460,7 @@ index 7cc1c0a..e1de10e 100644
  					setLastSavedSnapshot(
  						cloneStructured(
  							createProjectData(
-@@ -223,8 +272,10 @@ export function useProjectSaveActions({
+@@ -223,8 +274,10 @@ export function useProjectSaveActions({
  			currentSourcePath,
  			currentProjectSnapshot,
  			currentPersistedEditorState,
@@ -161424,7 +161471,7 @@ index 7cc1c0a..e1de10e 100644
  			setLastSavedSnapshot,
  			openProjectSaveDialog,
  			projectDisplayName,
-@@ -358,6 +409,17 @@ export function useProjectSaveActions({
+@@ -358,6 +411,17 @@ export function useProjectSaveActions({
  						activePathRef.current = result.path;
  						setCurrentProjectPath(result.path);
  					}
@@ -161442,7 +161489,7 @@ index 7cc1c0a..e1de10e 100644
  					setLastSavedSnapshot(
  						cloneStructured(
  							createProjectData(
-@@ -383,6 +445,7 @@ export function useProjectSaveActions({
+@@ -383,6 +447,7 @@ export function useProjectSaveActions({
  			currentPersistedEditorState,
  			lastSavedSnapshot,
  			setCurrentProjectPath,
@@ -161450,7 +161497,18 @@ index 7cc1c0a..e1de10e 100644
  			setLastSavedSnapshot,
  			captureProjectThumbnail,
  			refreshProjectLibrary,
-@@ -481,6 +544,9 @@ export function useProjectSaveActions({
+@@ -474,13 +539,19 @@ export function useProjectSaveActions({
+ 			saveProjectWithName,
+ 		],
+ 	);
+-	const handleSaveProject = useCallback(() => saveProject(false), [saveProject]);
++	const handleSaveProject = useCallback(
++		() => saveProject(false, { manual: true }),
++		[saveProject],
++	);
+ 	const handleSaveProjectAs = useCallback(async () => {
+ 		if (await saveProject(true)) setProjectBrowserOpen(false);
+ 	}, [saveProject, setProjectBrowserOpen]);
  
  	return {
  		saveProject,

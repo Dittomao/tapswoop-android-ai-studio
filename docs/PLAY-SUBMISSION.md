@@ -87,6 +87,29 @@ Nord 5 on 2026-12-25 (opens Privacy Policy in Chrome).
 
 ## Release artifact to upload
 
+- **2026-12-30 project save analytics fix (supersedes the 2026-12-29 HUD
+  stop artifacts immediately below; same `feat/device-compatibility` branch;
+  `project_saved` now counts created projects and explicit user saves only,
+  excluding 300 ms autosave/background saves):**
+  - Upload target: `app/build/outputs/bundle/release/app-release.aab`
+    (`22,432,697` bytes, SHA-256
+    `31CAB08AC8D911CDD215681AE940E6230F499E55BED56654003FF2CFF5B5BE92`)
+  - Local test APK: `app/build/outputs/apk/release/app-release.apk`
+    (`26,034,404` bytes, SHA-256
+    `D40792FA97C7EF523BF03CBE16BC03F0838502AA869071C8539FF91C62245504`)
+  - Built with `.\gradlew.bat --offline :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease :app:bundleRelease`
+    (`BUILD SUCCESSFUL`; bridge `53/53`, parity `--strict` `137/208`, focused
+    Vitest `178/178` (8 files), `tsc --noEmit` clean, JVM `434/434`, lint `0`
+    errors / `69` warnings, `update-exporter.mjs --check` OK, patch
+    reverse-check OK, `apksigner` v2 upload cert verified, `zipalign -c -P 16`
+    OK). Installed the new signed release APK over the existing Nord 5
+    (`b4ba93a8`) install after reconnect: dark Home, user's 1 project
+    (`20261228-230147-836759`, Exported, 0:27) intact, Tap focus on, overlay
+    allow, display override `1080x2378@480`, timeout `1800000`,
+    `screen_sharing_protection` unset, gallery untouched.
+  - GA4 historical data (Dec 26, 2026 bursts from `sdk_gphone64_x86_64`) cannot
+    be rewritten by this app change; use `project_created` (143) or filter out
+    Dec 26 / emulator events when reviewing the existing period.
 - **2026-12-29 HUD stop responsiveness fix (supersedes the 2026-12-28
   device-compatibility hardening artifacts immediately below; same
   `feat/device-compatibility` branch; instant frozen `Saving…` HUD state, panel

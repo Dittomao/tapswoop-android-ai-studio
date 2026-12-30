@@ -522,6 +522,14 @@ class AppAnalyticsEngagementTest {
     }
 
     @Test
+    fun shouldRecordProjectSaved_onlyForCreatesAndManualSaves() {
+        assertTrue(AppAnalytics.shouldRecordProjectSaved(created = true, manualSave = false))
+        assertTrue(AppAnalytics.shouldRecordProjectSaved(created = true, manualSave = true))
+        assertFalse(AppAnalytics.shouldRecordProjectSaved(created = false, manualSave = false))
+        assertTrue(AppAnalytics.shouldRecordProjectSaved(created = false, manualSave = true))
+    }
+
+    @Test
     fun recordingStartedEvent_hasAllFunnelParams() {
         val event = AppAnalytics.recordingStartedEvent(
             micRequested = true,

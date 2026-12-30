@@ -1450,6 +1450,14 @@ object AppAnalytics {
     internal fun projectCreatedEvent(projectCount: Int, stats: ProjectStats): AnalyticsEvent =
         projectStatsEvent("project_created", projectCount, stats, includeAudio = true)
 
+    /**
+     * Count a project save only when it creates a project or the user saves
+     * explicitly. Silent autosave ticks (every 300 ms while dirty) and
+     * background saves must not inflate the project_saved event count.
+     */
+    internal fun shouldRecordProjectSaved(created: Boolean, manualSave: Boolean): Boolean =
+        created || manualSave
+
     internal fun projectSavedEvent(projectCount: Int, stats: ProjectStats): AnalyticsEvent =
         projectStatsEvent("project_saved", projectCount, stats, includeAudio = true)
 
