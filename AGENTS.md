@@ -20,6 +20,64 @@ For a queryable map of the whole project, start with
 `graphify-out/AGENT-START-HERE.md` (or run `graphify query "<question>"`,
 `graphify explain "<symbol>"`, and `graphify update .` after code changes).
 
+## Current handoff (2027-01-02)
+
+- **Repository:** working tree clean; `main` == `origin/main`; latest code
+  commit `8545055` (`fix(analytics): count only created or manually saved projects`),
+  followed by this docs-only handoff update. Recent
+  history: `8545055` project-save analytics fix, `8320996` HUD Stop
+  responsiveness fix, `c7b678b` device compatibility hardening (all on main
+  and pushed). `feat/device-compatibility` is an older branch at `8320996`;
+  `feat/fast-surface-export` is the older branch at `2107369`.
+- **Latest signed artifacts (supersede all earlier hashes; full details in
+  `docs/PLAY-SUBMISSION.md`):** AAB `app/build/outputs/bundle/release/app-release.aab`
+  (`22,432,697` B, SHA-256
+  `31CAB08AC8D911CDD215681AE940E6230F499E55BED56654003FF2CFF5B5BE92`);
+  APK `app/build/outputs/apk/release/app-release.apk` (`26,034,404` B, SHA-256
+  `D40792FA97C7EF523BF03CBE16BC03F0838502AA869071C8539FF91C62245504`).
+  The signed release APK is installed on the Nord 5 (`b4ba93a8`).
+- **Latest gates (2026-12-30):** bridge `53/53`; strict parity `137/208`
+  (0 drift); focused Vitest `178/178` (8 files: 7 gate files plus
+  `useProjectSaveActions.test.ts`); `tsc --noEmit` clean; JVM `434/434`; lint
+  `0` errors / `69` warnings; `update-exporter.mjs --check` OK; patch
+  reverse-check OK; `apksigner` v2 upload cert verified; `zipalign -c -P 16`
+  OK. Renderer was not full-rebuilt; the packaged `EditorWindow-lqCsgZNy.js`
+  was patched via `scripts/update-exporter.mjs` and upstream changes exported
+  to `patches/tapswoop-android.patch` (LF, reverse-check OK).
+- **Recent behaviour contracts:** HUD Stop acknowledges immediately
+  (`Saving...` frozen pill, panel blocked, synchronous `hideNow()` before
+  editor task switch). `project_saved` analytics now logs only project
+  creation plus explicit manual saves/renames; the 300 ms autosave and
+  automatic background saves are excluded. Historical GA4 Dec 26, 2026
+  `project_saved` bursts (11,291 events, mostly emulator) remain in GA4 as
+  recorded history and cannot be rewritten by the app fix.
+- **Phone state (Nord 5 `b4ba93a8`):** only signed release
+  `app.tapswoop.android` installed (debug uninstalled); dark Home, user's 1
+  project `20261228-230147-836759` (Exported, 0:27) intact; Tap focus on;
+  overlay permission allow; display override `1080x2378@480`; screen timeout
+  `1800000`; `screen_sharing_protection` unset; gallery untouched. Use
+  `node dev/adb.mjs` with `TAPSWOOP_DEVICE=b4ba93a8` (do not wipe user data;
+  do not automate MediaProjection consent).
+- **Graphify:** `graphify-out/` is gitignored and synced at HEAD `8545055`:
+  `14,298` nodes / `41,490` edges / `410` communities (98% EXTRACTED, 2%
+  INFERRED, 0% AMBIGUOUS; verified via MCP `graph_stats`). `graphify update .`
+  reports no tracked code changes. `graphify-out/AGENT-START-HERE.md` is
+  refreshed. Community labels are only partial (31 saved labels; 379 pending
+  in `.graphify_labels.pending.json`; 71 hub-renamed) because no LLM API key
+  is configured; graph structure/query results are current, display labels
+  are not fully curated. Graph hooks (post-commit/checkout/merge/rewrite) and
+  merge driver are installed.
+- **Open external work:** Play Console registration fee/app creation, upload
+  latest AAB, add Play App Signing SHA-1/SHA-256 to Firebase, re-test
+  Play-installed Google sign-in, complete Play declarations/store assets/
+  accessibility demo video; see `docs/PLAY-SUBMISSION.md`. New personal Play
+  Console accounts may still face the 12-tester / 14-day closed-testing
+  requirement. OnePlus/OPPO/realme SystemUI capture needs OEM allowlist or
+  user-disabled `screen_sharing_protection`; OnePlus support report pending.
+  No physical device other than the Nord 5 has been tested. Full history and
+  evidence live in `docs/ANDROID.md`; analytics contract in
+  `docs/ANALYTICS.md`; device matrix in `docs/DEVICE-COMPATIBILITY.md`.
+
 ## What this project is
 
 TapSwoop is a hybrid port of the open-source [Recordly renderer](https://github.com/webadderallorg/Recordly) to Android. The upstream
@@ -945,7 +1003,7 @@ Research-backed follow-up for the untestable matrix; details/sources in
 
 ## Device compatibility pass (2026-12-28, branch `feat/device-compatibility`)
 
-Local commits on `feat/device-compatibility` (not pushed): optional camera/mic
+Local commits on `feat/device-compatibility` (merged into `main` and pushed at `8545055`; historical details below): optional camera/mic
 hardware features (`26c3777`), keep screen awake during recording (`bfb205f`),
 WebView compatibility gate with native Cut Room update screen (`cfa847c`),
 export encoder fallback + Android 30 fps/HD Balanced retry (`d8903bc`), and
