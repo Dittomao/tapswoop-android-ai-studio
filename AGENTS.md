@@ -61,9 +61,9 @@ For a queryable map of the whole project, start with
 - **Graphify:** `graphify-out/` is gitignored and rebuilt after the latest
   commit; at 2027-01-02 handoff `tools.graphify.graph_stats` reported
   `14,299` nodes / `41,492` edges / `425` communities (98% EXTRACTED, 2%
-  INFERRED, 0% AMBIGUOUS) with `built_at_commit` matching HEAD (`5266c60` at
-  that moment; run `graph_stats` again after future doc/code commits because
-  counts/communities can shift). `graphify update .` reports no tracked code
+  INFERRED, 0% AMBIGUOUS) with `built_at_commit` matching HEAD at the
+  2027-01-02 handoff (run `graph_stats` again after later commits because the
+  commit hash, counts and communities can shift). `graphify update .` reports no tracked code
   changes. `graphify-out/AGENT-START-HERE.md` is refreshed and a 2027-01-02
   memory entry was saved. Community labels are only partial (31 saved labels;
   394 pending in `.graphify_labels.pending.json`; 75 hub-renamed) because no
