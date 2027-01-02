@@ -24,7 +24,7 @@ For a queryable map of the whole project, start with
 
 - **Repository:** working tree clean; `main` == `origin/main`; latest code
   commit `8545055` (`fix(analytics): count only created or manually saved projects`),
-  followed by this docs-only handoff update. Recent
+  followed by docs-only handoff commits (see `git log`). Recent
   history: `8545055` project-save analytics fix, `8320996` HUD Stop
   responsiveness fix, `c7b678b` device compatibility hardening (all on main
   and pushed). `feat/device-compatibility` is an older branch at `8320996`;
@@ -58,15 +58,18 @@ For a queryable map of the whole project, start with
   `1800000`; `screen_sharing_protection` unset; gallery untouched. Use
   `node dev/adb.mjs` with `TAPSWOOP_DEVICE=b4ba93a8` (do not wipe user data;
   do not automate MediaProjection consent).
-- **Graphify:** `graphify-out/` is gitignored and synced at HEAD `8545055`:
-  `14,298` nodes / `41,490` edges / `410` communities (98% EXTRACTED, 2%
-  INFERRED, 0% AMBIGUOUS; verified via MCP `graph_stats`). `graphify update .`
-  reports no tracked code changes. `graphify-out/AGENT-START-HERE.md` is
-  refreshed. Community labels are only partial (31 saved labels; 379 pending
-  in `.graphify_labels.pending.json`; 71 hub-renamed) because no LLM API key
-  is configured; graph structure/query results are current, display labels
-  are not fully curated. Graph hooks (post-commit/checkout/merge/rewrite) and
-  merge driver are installed.
+- **Graphify:** `graphify-out/` is gitignored and rebuilt after the latest
+  commit; at 2027-01-02 handoff `tools.graphify.graph_stats` reported
+  `14,299` nodes / `41,492` edges / `425` communities (98% EXTRACTED, 2%
+  INFERRED, 0% AMBIGUOUS) with `built_at_commit` matching HEAD (`5266c60` at
+  that moment; run `graph_stats` again after future doc/code commits because
+  counts/communities can shift). `graphify update .` reports no tracked code
+  changes. `graphify-out/AGENT-START-HERE.md` is refreshed and a 2027-01-02
+  memory entry was saved. Community labels are only partial (31 saved labels;
+  394 pending in `.graphify_labels.pending.json`; 75 hub-renamed) because no
+  LLM API key is configured; graph structure/query results are current,
+  display labels are not fully curated. Graph hooks
+  (post-commit/checkout/merge/rewrite) and merge driver are installed.
 - **Open external work:** Play Console registration fee/app creation, upload
   latest AAB, add Play App Signing SHA-1/SHA-256 to Firebase, re-test
   Play-installed Google sign-in, complete Play declarations/store assets/
