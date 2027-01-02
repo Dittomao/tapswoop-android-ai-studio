@@ -58,17 +58,15 @@ For a queryable map of the whole project, start with
   `1800000`; `screen_sharing_protection` unset; gallery untouched. Use
   `node dev/adb.mjs` with `TAPSWOOP_DEVICE=b4ba93a8` (do not wipe user data;
   do not automate MediaProjection consent).
-- **Graphify:** `graphify-out/` is gitignored and rebuilt after the latest
-  commit; at 2027-01-02 handoff `tools.graphify.graph_stats` reported
-  `14,299` nodes / `41,492` edges / `425` communities (98% EXTRACTED, 2%
-  INFERRED, 0% AMBIGUOUS) with `built_at_commit` matching HEAD at the
-  2027-01-02 handoff (run `graph_stats` again after later commits because the
-  commit hash, counts and communities can shift). `graphify update .` reports no tracked code
-  changes. `graphify-out/AGENT-START-HERE.md` is refreshed and a 2027-01-02
-  memory entry was saved. Community labels are only partial (31 saved labels;
-  394 pending in `.graphify_labels.pending.json`; 75 hub-renamed) because no
-  LLM API key is configured; graph structure/query results are current,
-  display labels are not fully curated. Graph hooks
+- **Graphify:** `graphify-out/` is gitignored; graph outputs were rebuilt
+  and forced to the latest commit on 2027-01-02 so `built_at_commit` matches
+  HEAD and MCP `graph_stats` / `get_node` work on current symbols (run
+  `graphify update .` after code changes; use `--force` only if a stale HEAD
+  remains after doc-only commits). `graphify-out/AGENT-START-HERE.md` is
+  refreshed and a 2027-01-02 memory entry was saved. Community labels are
+  partial because no LLM API key is configured (check
+  `.graphify_labels.pending.json` for pending count); graph structure/query
+  results are current, display labels are not fully curated. Graph hooks
   (post-commit/checkout/merge/rewrite) and merge driver are installed.
 - **Open external work:** Play Console registration fee/app creation, upload
   latest AAB, add Play App Signing SHA-1/SHA-256 to Firebase, re-test
